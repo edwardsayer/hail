@@ -1,0 +1,15 @@
+{
+  "name": "hail",
+  "version": "0.1.0",
+  "description": "Decentralized user-level CLI hail for cross-harness coding agents",
+  "type": "module",
+  "bin": {
+    "hail": "./bin/hail.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
