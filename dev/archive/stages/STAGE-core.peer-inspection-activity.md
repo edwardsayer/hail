@@ -3,7 +3,7 @@ schema_version: 2
 track: core
 tags: [hail, core, wave-2, peek, transcript, liveness, trackman]
 stage: peer-inspection-activity
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-core
 branch: feat/core
 authorized_through: local_integration
@@ -17,19 +17,16 @@ depends_on:
 history:
   - "2026-12-17: 自 dev/backlog.md Wave 2 #4 與 peer-inspection 提案轉換立案"
   - "2026-12-17: 使用者核准啟動，轉為 todo 並配賦 feat/core worktree"
-wait_on: external
-wait_release_condition: external: hail-main 將 feat/core 合入 master 或核准本軌操作 master 後執行 finalize 歸檔
-wait_summary: feat/core 已交付驗證通過（68/68），因遵循嚴禁修改 D:\GitDev\hail (master) 工作樹之限制，待 hail-main 整合
-wait_since: 2026-12-17
+  - "2026-12-17: 主線整合（d7613cf）驗證通過，完成 finalize 歸檔"
 ---
 # Stage: core.peer-inspection-activity — 真實活性分離與跨宿主唯讀觀測（`hail peek`）
 
 ## 1. 現況摘要
 - 進度：完成 6；移交 0
-- 當前焦點：已交付、待整合（`feat/core` 已同步 `master` `e3f4a6e` 並通過全量測試 74/74，待 `hail-main` 合入 `master` 後完成 finalize 歸檔）
-- 阻塞：無（等待外部合入主線）
-- 下一步：待 `hail-main` 執行 `feat/core --no-ff` 合入 `master`（或核准由本軌合入）後完成 finalize（末輪／`status: done`／歸檔／`TRACK`／commit）
-- 最後更新：2026-12-17（R1）
+- 當前焦點：已完成並歸檔（merge `d7613cf`）
+- 阻塞：無
+- 下一步：無（已結案歸檔）
+- 最後更新：2026-12-17（R2）
 
 ## 2. 目標與範圍
 解決 `last_seen_at` 心律心跳與真實工作活動混淆的盲區，並補齊跨宿主唯讀現場觀測能力（`hail peek`）：
@@ -38,7 +35,7 @@ wait_since: 2026-12-17
 3. **Harness `readTranscript()`**：實作 ~32KB 反向尾讀解析器（`pi`、`claude-code`、`codex`、`antigravity`），透過 `~/.hail/hosts/<sid>.json` 定位 transcript 路徑。
 4. **`hail peek` CLI 與防注入邊界**：落地 `hail peek <target> [--screen] [--lines 40] [--json]`，包裹 `<hail-peek>` 唯讀框架並支援 `HAIL_PEEK_DISABLE=1`。
 
-規格依據：[peer-inspection-and-activity-proposal.md](../specs/proposals/peer-inspection-and-activity-proposal.md)、[trackman-coordination-parity-proposal.md](../specs/proposals/trackman-coordination-parity-proposal.md#55-活性欄位整合對接-track_livenesspy)。
+規格依據：[peer-inspection-and-activity-proposal.md](../../specs/proposals/peer-inspection-and-activity-proposal.md)、[trackman-coordination-parity-proposal.md](../../specs/proposals/trackman-coordination-parity-proposal.md#55-活性欄位整合對接-track_livenesspy)。
 
 ## 2.x 已交由主控自行決定的項目
 - SQLite `sessions` 欄位遷移細節與 JSONL 尾讀 parser 實作結構
@@ -77,5 +74,19 @@ wait_since: 2026-12-17
 - Spec：已同步（dev/adapters-status.md、dev/specs/hail.architecture.md、dev/origin-journey.md、src/skill.mjs、skills/hail/SKILL.md）
 - 續接：6 項工項與 DoD 驗證均已於 `D:\GitDev\hail-wt-core`（`feat/core`）完成，並已同步合入最新 `master`（`e3f4a6e`）重跑 `74/74` 全量通過；依工作樹隔離限制未修改 `D:\GitDev\hail`（`master`），待整合主線後執行 finalize（末輪／`status: done`／歸檔／`TRACK`／commit）。
 - 下一步：待 `hail-main` 將 `feat/core` 合入 `master`（或核准由本軌執行合入）後完成 finalize 歸檔
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R2（2026-12-17）：主線整合確認與 finalize 結案歸檔
+- 授權依據：2026-12-17 使用者指令核准啟動 `core.peer-inspection-activity`（`authorized_through: local_integration`）；依 `track-handoff` 執行主線整合後 finalize 歸檔。
+- 做了什麼：確認 `hail-main` 於 `D:\GitDev\hail` 以 `git merge --no-ff feat/core` 合入來源 HEAD `bf964aa` 至整合前 master HEAD `e3f4a6e`（產生 merge commit `d7613cf`），並於合入後通過全量 `node --test test/*.test.mjs`（74/74）與 `hail peek --help` 驗證；清除 `wait_*`、轉為 `status: done`、執行 `--phase pre-finalize` 檢查後歸檔至 `dev/archive/stages/STAGE-core.peer-inspection-activity.md` 並更新 `dev/planning/TRACK-core.md`。
+- 回合結果：product
+- 回合出口：complete
+- 證據：diff: repo=D:\GitDev\hail (branch=master) base=e3f4a6e head=d7613cf (merged feat/core bf964aa)
+- 證據：command: node --test test/*.test.mjs → PASS (74/74, 0 fail, 0 skipped on master d7613cf)
+- 證據：command: track_status.py --check --track core --stage core.peer-inspection-activity --phase pre-finalize → PASS
+- Spec：已同步（dev/adapters-status.md、dev/specs/hail.architecture.md、dev/origin-journey.md、src/skill.mjs、skills/hail/SKILL.md）
+- 續接：本 stage 已合入 `master`（`d7613cf`）並歸檔至 `dev/archive/stages/STAGE-core.peer-inspection-activity.md`，無未完項。
+- 下一步：無（已結案；core 軌其餘項目 `scheduled-callback-macro`、`t3-code-adapter`、`security-difc-governance`、`adapter-hardening` 皆為 `backlog`，啟動前須獲使用者授權）
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
