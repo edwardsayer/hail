@@ -3,7 +3,7 @@ schema_version: 2
 track: webui
 tags: [hail, webui, server, cli, local, dashboard]
 stage: local-dashboard-mvp
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-webui
 branch: feat/webui
 specs:
@@ -20,23 +20,16 @@ gates:
 history:
   - "2026-12-17: 依使用者規劃立案 WebUI 本機 MVP stage"
   - "2026-12-17: Prototype v2 rev 65bc398b8f54 核准，使用者明確授權啟動 local-dashboard-mvp"
-wait_on: slot
-wait_kind: merge_slot
-wait_scope: stage
-wait_gate_id: merge_slot
-wait_release_condition: slot: hail-main 授予序列化 master 合併時段（feat/webui → master）
-wait_summary: webui.local-dashboard-mvp 已可合併（review PASS 641d925、117/117、10/10、drift 核對完成）；已透過 Orca msg_c321c63ec467 向 hail-main 申請序列化 master 合併時段，目前 hail-cloudbots 持有時段
-wait_artifact: dev/tests/webui/local-dashboard-mvp-R1/review.md
-wait_since: 2026-12-17
+  - "2026-12-17: 完成三輪盲審 PASS、master 整合（2b77378）與 finalize 歸檔"
 ---
 # Stage: webui.local-dashboard-mvp — 本機唯讀 WebUI Server（`hail ui`）與即時監控
 
 ## 1. 現況摘要
-- 進度：完成 4；移交 0（實作、測試、三輪盲審 PASS、drift 核對完成）
-- 當前焦點：待 hail-main 授予序列化 master 合併時段（目前 hail-cloudbots 持有）；合入後 finalize
-- 阻塞：等待 merge slot（合併主線序列化；push/tag/release 為保留關卡）
-- 下一步：取得時段後 `git merge --no-ff feat/webui` 合入 master、跑全量測試、finalize 歸檔；再啟動 `webui.federated-topology-monitor`
-- 最後更新：2026-12-17（R3）
+- 進度：完成 4；移交 0（已 finalize 歸檔）
+- 當前焦點：已整合 master 並完成 finalize；接續 `webui.federated-topology-monitor`
+- 阻塞：無
+- 下一步：接續已授權的 `webui.federated-topology-monitor`
+- 最後更新：2026-12-17（R4）
 
 ## 2. 目標與範圍
 將確認通過的原型落地為內建 CLI 子指令 `hail ui [--port <n>] [--host 127.0.0.1] [--open]`：
@@ -52,7 +45,7 @@ wait_since: 2026-12-17
 - [x] 實作本機唯讀遙測匯聚層與脫敏規則（Zero-write guarantee）：`src/webui/telemetry.mjs`
 - [x] 實作 `hail ui` CLI 子指令與 `node:http` 靜態頁／API／SSE 端點：`src/webui/server.mjs`、`bin/hail.mjs ui`
 - [x] 落地部署狀態、本機連線拓蹼與訊息傳輸狀態 UI：`src/webui/public/`（正式三視圖 Topbar Tabs，無情境切換）
-- [x] 補齊 API 唯讀不建庫／不洩密測試與 `node --test test/*.test.mjs` 通過：`test/webui.test.mjs`（7 tests），全量 94/94
+- [x] 補齊 API 唯讀不建庫／不洩密測試與 `node --test test/*.test.mjs` 通過：`test/webui.test.mjs`（10 tests），全量 121/121
 
 ## 4. DoD 出口標準
 - `hail ui` 在未初始化 `HAIL_HOME` 下仍可安全啟動並誠實顯示空狀態，不建立或修改 `hail.db`。
@@ -117,3 +110,16 @@ wait_since: 2026-12-17
 - 解除條件：slot: hail-main 授予序列化 master 合併時段（feat/webui → master）
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
+
+### R4（2026-12-17）：master 整合（2b77378）與 finalize
+- 授權依據：同 R1；Orca 協調訊息 `msg_f45c75ffb1dd` 核配 D:\GitDev\hail（master `4cc1481`）獨佔合併時段（Queue #1）給 hail-webui，要求完成本機主線整合與 finalize。
+- 做了什麼：在 `D:\GitDev\hail-wt-webui`（`feat/webui`）合併最新 master `4cc1481`（含 `remote.cloud-relay-hub`；解 `bin/hail.mjs` 參數宣告與 `dev/origin-journey.md` 條目衝突）→ `9f4d1ca`；在 `D:\GitDev\hail` 以 `git merge --no-ff feat/webui` 合入（整合前 master `4cc1481`、來源 HEAD `9f4d1ca`、合入 commit `2b77378`），跑全量測試 121/121 PASS；清除 wait_*、更新 TRACK-webui、歸檔 stage；未觸碰未追蹤 `MASTER-ledger.md`／`MASTER-decisions.md`／`dev/archive/ledgers/`，未 push/tag。
+- 回合結果：validation
+- 回合出口：complete
+- 證據：command: `git -C D:\GitDev\hail merge --no-ff feat/webui` → merge commit `2b77378`（來源 `9f4d1ca`，master 先前 `4cc1481`）
+- 證據：command: `node --test test/*.test.mjs`（master `2b77378`）→ PASS (121/121, 17 files)
+- 證據：diff: repo=hail master 4cc1481..2b77378 (src/webui/, bin/hail.mjs, test/webui.test.mjs, dev/specs/webui.dashboard.md, dev/planning/STAGE-webui.local-dashboard-mvp.md → archive)
+- 證據：report: tests/webui/local-dashboard-mvp-R1/review.md（gate-verdict PASS）
+- Spec：已同步（specs/webui.dashboard.md；無新變更）
+- 續接：已結案歸檔；後續工作見 `dev/planning/STAGE-webui.federated-topology-monitor.md`
+- 下一步：依 2026-12-17 22:39 使用者授權接續 `webui.federated-topology-monitor`（backlog → doing）；本 stage 已結案歸檔，master 合併時段已釋放。
