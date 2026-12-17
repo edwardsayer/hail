@@ -26,7 +26,7 @@ wait_since: 2026-12-17
 
 ## 1. 現況摘要
 - 進度：完成 6；移交 0
-- 當前焦點：已交付、待整合（`feat/core` `369c19c` 已通過全量測試 68/68，待 `hail-main` 將 `feat/core` 合入 `master` 後完成 finalize 歸檔）
+- 當前焦點：已交付、待整合（`feat/core` 已同步 `master` `e3f4a6e` 並通過全量測試 74/74，待 `hail-main` 合入 `master` 後完成 finalize 歸檔）
 - 阻塞：無（等待外部合入主線）
 - 下一步：待 `hail-main` 執行 `feat/core --no-ff` 合入 `master`（或核准由本軌合入）後完成 finalize（末輪／`status: done`／歸檔／`TRACK`／commit）
 - 最後更新：2026-12-17（R1）
@@ -69,13 +69,13 @@ wait_since: 2026-12-17
   6. 補齊 `test/peer-inspection.test.mjs` 並更新 `test/hail.test.mjs`、`test/install-uninstall.test.mjs`，同步 `dev/adapters-status.md`、`src/skill.mjs`、`skills/hail/SKILL.md`、`dev/specs/hail.architecture.md` 與 `dev/origin-journey.md`。
 - 回合結果：checkpoint
 - 回合出口：continue
-- 證據：diff: repo=D:\GitDev\hail-wt-core (branch=feat/core) base=49c3412 head=369c19c (bin/hail.mjs, src/store.mjs, src/router.mjs, src/hooks.mjs, src/transcript.mjs, src/peek.mjs, src/adapters/, src/skill.mjs, skills/hail/SKILL.md, dev/adapters-status.md, dev/specs/hail.architecture.md, dev/origin-journey.md, test/peer-inspection.test.mjs, test/hail.test.mjs, test/install-uninstall.test.mjs)
-- 證據：command: node --test test/*.test.mjs → PASS (68/68, 0 fail, 0 skipped)
+- 證據：diff: repo=D:\GitDev\hail-wt-core (branch=feat/core) base=49c3412 merged_master=e3f4a6e head=d6998e1 (bin/hail.mjs, src/store.mjs, src/router.mjs, src/hooks.mjs, src/transcript.mjs, src/peek.mjs, src/adapters/, src/skill.mjs, skills/hail/SKILL.md, dev/adapters-status.md, dev/specs/hail.architecture.md, dev/origin-journey.md, test/peer-inspection.test.mjs, test/hail.test.mjs, test/install-uninstall.test.mjs)
+- 證據：command: node --test test/*.test.mjs → PASS (74/74, 0 fail, 0 skipped)
 - 證據：command: node bin/hail.mjs --help && adapters list && workspaces list && --skill → PASS
 - 證據：checkpoint: planning/STAGE-core.peer-inspection-activity.md#1-現況摘要
 - 解除條件：external: hail-main 將 feat/core 合入 master 或核准本軌操作 master 後執行 finalize 歸檔
 - Spec：已同步（dev/adapters-status.md、dev/specs/hail.architecture.md、dev/origin-journey.md、src/skill.mjs、skills/hail/SKILL.md）
-- 續接：6 項工項與 DoD 驗證均已於 `D:\GitDev\hail-wt-core`（`feat/core` `369c19c`）完成；依工作樹隔離限制未修改 `D:\GitDev\hail`（`master`），待整合主線後執行 finalize（末輪／`status: done`／歸檔／`TRACK`／commit）。
+- 續接：6 項工項與 DoD 驗證均已於 `D:\GitDev\hail-wt-core`（`feat/core`）完成，並已同步合入最新 `master`（`e3f4a6e`）重跑 `74/74` 全量通過；依工作樹隔離限制未修改 `D:\GitDev\hail`（`master`），待整合主線後執行 finalize（末輪／`status: done`／歸檔／`TRACK`／commit）。
 - 下一步：待 `hail-main` 將 `feat/core` 合入 `master`（或核准由本軌執行合入）後完成 finalize 歸檔
 <!-- track-next:1 -->
 <!-- track-exit:1 -->

@@ -286,7 +286,7 @@ sequenceDiagram
 
 ## 實作現況與限制
 
-- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／預留 `mcp`）、relay 重連與跨機 Loop Guard 均已實作；`node --test test/*.test.mjs` 全數通過（69 tests）。
+- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／預留 `mcp`）、relay 重連與跨機 Loop Guard、以及跨宿主活性分離與 `hail peek` 均已實作；`node --test test/*.test.mjs` 全數通過（74 tests）。
 - **已驗證前提**：
   - `concord inbox watch --once` 配合 `ANTIGRAVITY_AGENTAPI_EXE` 清理可作為 Agy 喚醒器（2026-12-01 實測通過）。
   - Agy 會把 `ANTIGRAVITY_CONVERSATION_ID`（當前 conversation id）、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN` 注入 agent 執行指令的 shell 環境；此為 `agy.exe` 內嵌工具文件的明文說明（2026-12-06 以 binary 靜態檢視確認，同時其 `.cmd` shim 亦會設定該變數），故可作為穩定身分來源。
