@@ -14,7 +14,7 @@ history:
 
 隨著 `hail` 從本機單純傳字升級為支援 `@all` 廣播、規劃 `hail peek` 跨視窗讀取（[peer-inspection-and-activity-proposal.md](peer-inspection-and-activity-proposal.md)）、準備承接 `trackman` 多軌協作並規劃納入 T3 Code，三個系統級隱憂逐漸浮現：
 1. **跨視窗資訊流洩漏（Prompt Injection → 廣播外洩）**：一旦 Agent A 讀取高敏 Room 訊息或 `peek` 完含有敏感憑證的 Agent B，若受外部文本誘導執行 `hail send @all` 或外發到公開頻道，目前 Router 層沒有阻斷機制。
-2. **Room 隔離與權限粒度過粗**：目前 [router.mjs](../src/router.mjs) 的 `drainInbox()` 只依 `to_session` / `to_name` 撈取、所有註冊者預設權限完全對等（缺乏「只准發通知、不可回讀」的唯寫角色，也缺乏父子 Agent 委託邊界）。
+2. **Room 隔離與權限粒度過粗**：目前 [router.mjs](../../../src/router.mjs) 的 `drainInbox()` 只依 `to_session` / `to_name` 撈取、所有註冊者預設權限完全對等（缺乏「只准發通知、不可回讀」的唯寫角色，也缺乏父子 Agent 委託邊界）。
 3. **跨環境運維與併發品質盲區**：當使用者問「為什麼對方沒收到？」時，目前缺單一診斷工具檢查 `pi` bridge 版本漂移、`agy` endpoint 是否就緒、`claude` `rewake` 心跳是否正常；另外多工位併發狀態機（`dispatching`/`rewake`/`broadcast_suppressions`）也需要超越單點案例的驗證手段。
 
 ---
@@ -51,7 +51,7 @@ flowchart TB
 1. **階段一：可維運性優先 — `hail doctor`（對應 Backlog）**
    * 新增 `hail doctor [--json]`，解決當前最常見的實戰排查痛點（`pi` bridge 忘記重啟、`agy` 沒跑 `hail reg` 缺 endpoint、`claude` 無 `rewake` waiter 等）。
 2. **階段二：T3 Code Workspace Adapter（對應 Backlog）**
-   * 落地 `src/adapters/workspace/t3-code.mjs`，補齊 [AGENTS.md](../AGENTS.md) 與 [hail.architecture.md](specs/hail.architecture.md) 預留多年的第 5 個 Workspace Adapter。
+   * 落地 `src/adapters/workspace/t3-code.mjs`，補齊 [AGENTS.md](../../../AGENTS.md) 與 [hail.architecture.md](../hail.architecture.md) 預留多年的第 5 個 Workspace Adapter。
 3. **階段三：Router 安全治理（Room 隔離 / `Writer` / DIFC / 委託邊界）與 Trace 不變性測試**
    * 導入嚴格 Room 邊界、`--role writer`、輕量 DIFC taint 標籤防 `peek`/敏感訊息透過 `@all` 外洩，並為核心狀態機加上隨機交錯 Trace 驗證。
 4. **階段四（按需）：對齊 `agent-plugins.org` v1.0.0 跨工具打包**
@@ -102,4 +102,4 @@ flowchart TB
 * **Buzz (`block/buzz`)**：`D:\GitDev\agent-coder\docs\buzz-notes.md`（基於 `v0.5.30`、`1736819`；含 `crates/ifc-core`、`docs/nips/NIP-OA.md`、`crates/buzz-conformance`、`VISION_REMOTE_AGENTS.md`）
 * **Concord (`Get-Concord-AI/concord-mcp`)**：`v0.27.0`–`v0.29.0`（`#510` `src/cloud/t3-thread.ts` & `wake-limit.ts`、`#508` `src/config/session-diagnostics.ts`）
 * **Agent Plugins 規範**：`agent-plugins.org` v1.0.0（由 `ac-main` 彙整於 `orca` 對話記錄）
-* **Hail 既有待辦與規格**：[backlog.md](backlog.md)、[adapters-status.md](adapters-status.md)、[cloud-relay-and-mcp-federation-proposal.md](cloud-relay-and-mcp-federation-proposal.md)
+* **Hail 既有待辦與規格**：[backlog.md](../../backlog.md)、[adapters-status.md](../../adapters-status.md)、[cloud-relay-and-mcp-federation-proposal.md](cloud-relay-and-mcp-federation-proposal.md)

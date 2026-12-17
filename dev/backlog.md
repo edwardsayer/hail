@@ -1,24 +1,26 @@
 # Hail Backlog
 
+> **Track 規劃入口已啟用**：本文件各需求提案與波次工項已依 `track-plan` 轉換至 [dev/planning/](planning/README.md)（分為 `core`、`remote`、`cloudbots`、`webui` 四軌）。Wave 1 已完成實作驗證並依 `track-handoff` 歸檔於 [STAGE-core.wave1-baseline.md](archive/stages/STAGE-core.wave1-baseline.md)；現行追蹤與相依圖請以 `track-status --tracks` 與各 `TRACK-*.md` 為準。本文件保留原始演進波次脈絡及早期已驗收紀錄（Squad CLI 改進與 Codex `codex queue` PoC）。
+
 ## 建議推進路線（五大需求提案整合順序）
 
-以下將目前 `dev/` 下的六份演進提案依**技術依賴與價值密度**排定四波推進順序（避免送達回條、`readScreen`、安全邊界重複造輪子）；各細節規格見對應提案：
+以下將目前 `dev/specs/proposals/` 下的六份演進提案依**技術依賴與價值密度**排定四波推進順序（避免送達回條、`readScreen`、安全邊界重複造輪子）；各細節規格見對應提案與轉換後之 Track/Stage：
 
-- Wave 1（契約定型與診斷基線）→ 通知與原文邊界、統一查信／身分回條契約與可維運性
-- Wave 2（真實活性、觀測與排程）→ 達成 `trackman` 完全去 Orca 化與無 Daemon 自我回呼
-- Wave 3（安全護欄與新宿主）→ 在跨網開放前先補齊 `peek`/Room 防洩漏與狀態機驗證
-- Wave 4（跨網聯邦與雲端中樞）→ 將已定型的本機契約往外網離線暫存與雲端 AI 延伸
+- Wave 1（契約定型與診斷基線 — **已實作並歸檔於 `core.wave1-baseline`**）→ 通知與原文邊界、統一查信／身分回條契約與可維運性
+- Wave 2（真實活性、觀測與排程 — `core.peer-inspection-activity` / `core.scheduled-callback-macro`）→ 達成 `trackman` 完全去 Orca 化與無 Daemon 自我回呼
+- Wave 3（安全護欄與新宿主 — `core.security-difc-governance` / `core.t3-code-adapter`）→ 在跨網開放前先補齊 `peek`/Room 防洩漏與狀態機驗證
+- Wave 4（跨網聯邦、雲端中樞與 Cloudbots — `remote.*` / `cloudbots.*`）→ 將已定型的本機契約往外網離線暫存與雲端 AI 延伸
 
-| 波次 | 順序 | 主題項目 | 來源提案 | 依賴與排序理由 |
-|---|---|---|---|---|
-| **Wave 1** | 1 | **通知與原文邊界（Pointer Envelope / `hail read`）+ 多階段回條（`accepted_at`/`fetched_at`）+ `hail msg <id>` + `--json` 結構化錯誤** | [message-envelope-receipt](message-envelope-and-receipt-proposal.md) & [trackman-parity](trackman-coordination-parity-proposal.md) | **共同前置契約**：解決宿主注入無 `message_id` 幽靈訊息、區分「對端佇列受理」與「實際讀走」、滿足 `trackman` `sent/seen/replied` 與未來雲端中樞的共同基礎。 |
-| **Wave 1** | 2 | **嚴格唯讀 `hail whoami --json` + `who --json` 補齊 `name_base`/`alive`** | [trackman-parity](trackman-coordination-parity-proposal.md#51-嚴格唯讀的-hail-whoami---json) | 讓 `tab_track.py` 與 `pickup_reconcile.py` 可直接切換至 `hail`（暴露 `name_base` 避免 `-2` 去重遮蔽同名衝突）。 |
-| **Wave 1** | 3 | **`hail doctor` Session 可達性與版本漂移診斷** | [security-diagnostics](security-governance-and-diagnostics-proposal.md#51-hail-doctor-session-可達性與版本漂移診斷) | 在大舉接入 `trackman` 與多視窗前先提供體檢工具（檢查 `pi` bridge 漂移、`agy` endpoint、`claude rewake` `.live` 與舊 hook）。 |
-| **Wave 2** | 4 | **分離 `last_activity_at`/`status` + `hail peek`（`readScreen` & Transcript 尾讀）** | [peer-inspection](peer-inspection-and-activity-proposal.md) | 補齊 `track_liveness.py` 真實活性、`track-master` 跟催前探測，並提供下階段排程 macro 所需的 `readScreen()`／`draft` 檢查底座。 |
-| **Wave 2** | 5 | **無全域 Daemon 排程回呼（`hail schedule`：同 Session 提醒 & PTY 多步宏 `/new`）** | [scheduled-callback](scheduled-callback-and-macro-proposal.md) | 複用 #4 的 `readScreen()` 與真實 `status`，讓 `track-autopilot` 跨 Harness 運作並支援 `/new` → `/track-ingest` 序列。 |
-| **Wave 3** | 6 | **Router 安全治理（Room 隔離、`Writer`、輕量 DIFC、委託邊界與 Trace 測試）** | [security-diagnostics](security-governance-and-diagnostics-proposal.md#53-room-隔離writer-角色與輕量-difcifc-core-啟發) | 必須在 `hail peek` 普及與跨網開放前落地，防止 Agent `peek` 高敏資訊後被誘導透過 `@all` 外洩。 |
-| **Wave 3** | 7 | **T3 Code Workspace Adapter（`t3 thread` + 原子限流 + 固定 `WAKE_TEXT`）** | [security-diagnostics](security-governance-and-diagnostics-proposal.md#52-t3-code-workspace-adaptert3-codemjs) | 獨立宿主適配（可依實機 `t3` CLI 就緒時程穿插於 Wave 2/3）。 |
-| **Wave 4** | 8 | **Outbound Webhook + `Transport Adapter`（`mcp2cli`）+ Always-on 雲端中樞** | [cloud-relay](cloud-relay-and-mcp-federation-proposal.md) | 疊加在 Wave 1 門鈴/回條契約與 Wave 3 DIFC／Loop Guard 之上，打通筆電關機離線暫存與雲端 AI（MCP `2026-07-28`）互通。 |
+| 波次 | 順序 | 主題項目 | 來源提案 | 對應 Track.Stage | 狀態 |
+|---|---|---|---|---|---|
+| **Wave 1** | 1 | **通知與原文邊界（Pointer Envelope / `hail read`）+ 多階段回條（`accepted_at`/`fetched_at`）+ `hail msg <id>` + `--json` 結構化錯誤** | [message-envelope-receipt](specs/proposals/message-envelope-and-receipt-proposal.md) & [trackman-parity](specs/proposals/trackman-coordination-parity-proposal.md) | `core.wave1-baseline` | ✅ 已實作並歸檔 |
+| **Wave 1** | 2 | **嚴格唯讀 `hail whoami --json` + `who --json` 補齊 `name_base`/`alive`** | [trackman-parity](specs/proposals/trackman-coordination-parity-proposal.md#51-嚴格唯讀的-hail-whoami---json) | `core.wave1-baseline` | ✅ 已實作並歸檔 |
+| **Wave 1** | 3 | **`hail doctor` Session 可達性與版本漂移診斷** | [security-diagnostics](specs/proposals/security-governance-and-diagnostics-proposal.md#51-hail-doctor-session-可達性與版本漂移診斷) | `core.wave1-baseline` | ✅ 已實作並歸檔 |
+| **Wave 2** | 4 | **分離 `last_activity_at`/`status` + `hail peek`（`readScreen` & Transcript 尾讀）** | [peer-inspection](specs/proposals/peer-inspection-and-activity-proposal.md) | `core.peer-inspection-activity` | `backlog` |
+| **Wave 2** | 5 | **無全域 Daemon 排程回呼（`hail schedule`：同 Session 提醒 & PTY 多步宏 `/new`）** | [scheduled-callback](specs/proposals/scheduled-callback-and-macro-proposal.md) | `core.scheduled-callback-macro` | `backlog` |
+| **Wave 3** | 6 | **Router 安全治理（Room 隔離、`Writer`、輕量 DIFC、委託邊界與 Trace 測試）** | [security-diagnostics](specs/proposals/security-governance-and-diagnostics-proposal.md#53-room-隔離writer-角色與輕量-difcifc-core-啟發) | `core.security-difc-governance` | `backlog` |
+| **Wave 3** | 7 | **T3 Code Workspace Adapter（`t3 thread` + 原子限流 + 固定 `WAKE_TEXT`）** | [security-diagnostics](specs/proposals/security-governance-and-diagnostics-proposal.md#52-t3-code-workspace-adaptert3-codemjs) | `core.t3-code-adapter` | `backlog` |
+| **Wave 4** | 8 | **Transport 抽象 + Outbound Webhook + `mcp2cli` + Always-on 雲端中樞 + Cloudbots（Dot / Duet / Muse）** | [cloud-relay](specs/proposals/cloud-relay-and-mcp-federation-proposal.md) | `remote.*` & `cloudbots.*` | `backlog` |
 
 ---
 

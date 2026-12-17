@@ -7,7 +7,7 @@ history:
 ---
 # 需求提案：Hail 跨網聯邦傳輸、雲端中繼郵局與 MCP Hub 整合路線（Wave 4）
 
-> 本文件為架構演進與需求提案（Proposal），聚焦 **Wave 4（跨網聯邦傳輸、離線中繼暫存與雲端 Agent 互通）**。純本機的「通知與原文分離（Fetch-by-ID）」、「Provenance 對帳」與「本機多階段送達回條狀態機」已抽離為前置基線，詳見 **[message-envelope-and-receipt-proposal.md](message-envelope-and-receipt-proposal.md)（Wave 1）**；現行已實作規格與支援狀態請以 [hail.architecture.md](specs/hail.architecture.md) 與 [adapters-status.md](adapters-status.md) 為準。
+> 本文件為架構演進與需求提案（Proposal），聚焦 **Wave 4（跨網聯邦傳輸、離線中繼暫存與雲端 Agent 互通）**。純本機的「通知與原文分離（Fetch-by-ID）」、「Provenance 對帳」與「本機多階段送達回條狀態機」已抽離為前置基線，詳見 **[message-envelope-and-receipt-proposal.md](message-envelope-and-receipt-proposal.md)（Wave 1）**；現行已實作規格與支援狀態請以 [hail.architecture.md](../hail.architecture.md) 與 [adapters-status.md](../../adapters-status.md) 為準。
 
 ---
 
@@ -19,7 +19,7 @@ history:
 * **本機 Coding Agent**：Codex、Claude Code 跑在個人電腦上；關機時訊息先暫存於雲端，開機後再補收。
 
 ### 1.2 `hail` 現況與前置基線對照（跨網階段真實缺口）
-`hail` 在**本機多視窗即時喚醒**（`pi` bridge `triggerTurn`、`antigravity` `agentapi` 直投、`claude-code` `asyncRewake`、`codex queue --thread`、`jcode transcript`、`herdr hc send --if idle`）已經成熟；通知與原文邊界及本機送達回條分層亦已獨立規劃於 [message-envelope-and-receipt-proposal.md](message-envelope-and-receipt-proposal.md)（Wave 1）。一旦場景跨出「單台長期開機的電腦」，對照現有實作（[connect.mjs](../src/remote/connect.mjs)、[machines.mjs](../src/remote/machines.mjs)、[router.mjs](../src/router.mjs)、[store.mjs](../src/store.mjs)）仍有三個屬於 **Wave 4 跨網／雲端** 的結構性缺口：
+`hail` 在**本機多視窗即時喚醒**（`pi` bridge `triggerTurn`、`antigravity` `agentapi` 直投、`claude-code` `asyncRewake`、`codex queue --thread`、`jcode transcript`、`herdr hc send --if idle`）已經成熟；通知與原文邊界及本機送達回條分層亦已獨立規劃於 [message-envelope-and-receipt-proposal.md](message-envelope-and-receipt-proposal.md)（Wave 1）。一旦場景跨出「單台長期開機的電腦」，對照現有實作（[connect.mjs](../../../src/remote/connect.mjs)、[machines.mjs](../../../src/remote/machines.mjs)、[router.mjs](../../../src/router.mjs)、[store.mjs](../../../src/store.mjs)）仍有三個屬於 **Wave 4 跨網／雲端** 的結構性缺口：
 
 | 面向 | 現況實作限制 | 影響 |
 |---|---|---|
@@ -36,7 +36,7 @@ history:
 ### 2.1 為什麼本機不改走 MCP，但雲端中樞應採用 MCP `2026-07-28`？
 關鍵在於釐清**「MCP Server」與「MCP Client」在系統中的真實角色**：
 * **雲端中樞側**：對於 ChatGPT / Dot、Duet 這類跑在廠商雲端服務內的 Agent，開發者無法安裝本機 CLI 或操作本機檔案系統；**Remote MCP（尤其是 2026-07-28 無狀態核心搭配 `io.modelcontextprotocol/events` 與 `io.modelcontextprotocol/tasks`）是目前唯一能讓外部系統主動「叫醒」這類雲端 Agent 的標準門鈴**。因此，中樞對雲端開放標準 MCP Server 是必要且正確的選擇。
-* **本機 Coding Agent 側**：`hail` 在 [origin-journey.md](origin-journey.md) 已驗證純 CLI + SQLite WAL + 原生 Harness Adapter 遠勝於在本機每個工具裡塞 `.mcp.json`（零 schema token 浪費、零專案污染、避開 `pi -p` 不載入 MCP 或各家 trust 門檻）。
+* **本機 Coding Agent 側**：`hail` 在 [origin-journey.md](../../origin-journey.md) 已驗證純 CLI + SQLite WAL + 原生 Harness Adapter 遠勝於在本機每個工具裡塞 `.mcp.json`（零 schema token 浪費、零專案污染、避開 `pi -p` 不載入 MCP 或各家 trust 門檻）。
 * **銜接橋樑（`mcp2cli` 的角色）**：經實查 `mcp2cli`（commit `9b0e3fe`，[docs/features/mcp-extensions.md](https://github.com/mcp2cli/source-code/blob/9b0e3fe05b96aeb7841a12a4994066be6e788acf/docs/features/mcp-extensions.md)），它已實作 **MCP `2026-07-28` stateless core**、**`MCP Events`（SEP-3415：`events list/poll/stream/subscribe/unsubscribe`）**、**`MCP Tasks`（`--background` / `jobs`）** 與 **`subscriptions/listen`（`watch`）**，且輸出為原生 **NDJSON**。雖然 `mcp2cli` 本身只是 Client（不能把自己變成 MCP Server），但只要雲端中樞實作為 MCP Server，`hail` 就能透過 `mcp2cli` 以「純外部 CLI transport」無痛接入同一張訊息網，**完全不強迫本機 Agent 改用 MCP**。
 
 ### 2.2 為什麼選擇「聯邦式 Transport Adapter + Always-on Hub」而非純 P2P 或從頭重寫？
@@ -187,7 +187,7 @@ sequenceDiagram
 
 ### 5.5 Transport Adapter 抽象與跨機 Loop Guard 延伸
 * **目錄與介面建議**：將 `src/remote/` 調整為對齊 `src/adapters/` 的介面契約（`src/adapters/transport/registry.mjs`、`ssh.mjs`、`mcp.mjs`），每個 Transport 提供 `send(target, envelopeMeta)`、`startRelay(onInbound)`、`syncSince(cursor)`、`healthCheck()`。
-* **Loop Guard 跨網穿透**：所有經由 Transport / Hub 往返的訊息，必須保留 `ask_id`、`reply_to_id`、`hop_count` 與 `max_hops`；中樞與本機 Router 雙方均應在 `hop_count >= max_hops` 時強制將 `expects_reply` 降為 `false`，防止本機 Agent 與雲端 Agent 夜間互敲無限迴圈（可沿用 [backlog.md](backlog.md) 提到的跨行程限流原則）。
+* **Loop Guard 跨網穿透**：所有經由 Transport / Hub 往返的訊息，必須保留 `ask_id`、`reply_to_id`、`hop_count` 與 `max_hops`；中樞與本機 Router 雙方均應在 `hop_count >= max_hops` 時強制將 `expects_reply` 降為 `false`，防止本機 Agent 與雲端 Agent 夜間互敲無限迴圈（可沿用 [backlog.md](../../backlog.md) 提到的跨行程限流原則）。
 
 ---
 
@@ -196,7 +196,7 @@ sequenceDiagram
 ### 6.1 已知風險與限制
 1. **雲端協議成熟度差異**：雖然 `mcp2cli` 已支援 MCP `2026-07-28` 與 `SEP-3415`，但外部第三方平台或既有開源 Room（如現行版 `openab-sb`）可能仍跑在 `2025-11-25` 或自訂 HTTP API，導入階段二時需確認目標端確實支援 `events/stream` 或保留 `events poll` 降級模式。
 2. **外部二進位依賴管理**：`mcp2cli` 為獨立 Rust 二進位，應設計為 `hail` 的**選配 Transport**；未安裝 `mcp2cli` 時僅停用 `mcp` transport，不影響本機 SQLite 與 `ssh` transport。
-3. **跨機 Presence 邊界**：[adapters-status.md](adapters-status.md) 缺口 #6 指出遠端目前不交換 presence；在雲端中樞模式下，建議僅讓連上 Hub 的節點定期發送輕量心跳或由 Hub 維護邏輯上的「Room 成員名單」，避免把本機高頻 status 變更全部打向雲端。
+3. **跨機 Presence 邊界**：[adapters-status.md](../../adapters-status.md) 缺口 #6 指出遠端目前不交換 presence；在雲端中樞模式下，建議僅讓連上 Hub 的節點定期發送輕量心跳或由 Hub 維護邏輯上的「Room 成員名單」，避免把本機高頻 status 變更全部打向雲端。
 
 ### 6.2 階段性 PoC 驗收準則
 * **PoC-1（出站 Webhook + Transport 抽象）**：從本機 `hail ask` 呼叫外部模擬 HTTP Webhook Bot 並接回回覆，同時驗證既有 `ssh`/`via` `connect` 測試無迴歸。
@@ -210,11 +210,11 @@ sequenceDiagram
 ### 本專案內部文件
 * 前置基礎契約（Wave 1）：[message-envelope-and-receipt-proposal.md](message-envelope-and-receipt-proposal.md)
 * 安全邊界與診斷（Wave 3）：[security-governance-and-diagnostics-proposal.md](security-governance-and-diagnostics-proposal.md)
-* 系統架構與設計決策：[hail.architecture.md](specs/hail.architecture.md)
-* 現況支援矩陣與已知缺口：[adapters-status.md](adapters-status.md)
-* 專案緣起與設計演進：[origin-journey.md](origin-journey.md)
-* 已驗收改進與待辦提案：[backlog.md](backlog.md)
-* 核心模組原始碼：[router.mjs](../src/router.mjs)、[store.mjs](../src/store.mjs)、[connect.mjs](../src/remote/connect.mjs)、[machines.mjs](../src/remote/machines.mjs)
+* 系統架構與設計決策：[hail.architecture.md](../hail.architecture.md)
+* 現況支援矩陣與已知缺口：[adapters-status.md](../../adapters-status.md)
+* 專案緣起與設計演進：[origin-journey.md](../../origin-journey.md)
+* 已驗收改進與待辦提案：[backlog.md](../../backlog.md)
+* 核心模組原始碼：[router.mjs](../../../src/router.mjs)、[store.mjs](../../../src/store.mjs)、[connect.mjs](../../../src/remote/connect.mjs)、[machines.mjs](../../../src/remote/machines.mjs)
 
 ### 外部專案與協定參考
 * **OpenAB / OpenAB Switchboard**：[openabdev/openab](https://github.com/openabdev/openab)、[openabdev/openab-sb](https://github.com/openabdev/openab-sb)（Room v2 `room_send` / `room_fetch` / `room_poll` 跨 Agent 訊息室概念）

@@ -6,7 +6,7 @@ history:
 ---
 # 需求提案：Hail 通知與原文邊界、Provenance 對帳與多階段送達回條（Wave 1 核心契約）
 
-> 本文件為架構演進與需求提案（Proposal），定義 **Wave 1（不依賴雲端中樞、MCP 或 Webhook）** 的純本機基礎訊息契約：將「通知門鈴」與「訊息原文」分離、確保所有宿主注入具備 `message_id` provenance，並誠實區分「已交給對端佇列／宿主（`accepted_by_transport`）」與「對端 Agent 真的讀走（`fetched_by_agent`）」。現行已實作規格請以 [hail.architecture.md](specs/hail.architecture.md) 與 [adapters-status.md](adapters-status.md) 為準。
+> 本文件為架構演進與需求提案（Proposal），定義 **Wave 1（不依賴雲端中樞、MCP 或 Webhook）** 的純本機基礎訊息契約：將「通知門鈴」與「訊息原文」分離、確保所有宿主注入具備 `message_id` provenance，並誠實區分「已交給對端佇列／宿主（`accepted_by_transport`）」與「對端 Agent 真的讀走（`fetched_by_agent`）」。現行已實作規格請以 [hail.architecture.md](../hail.architecture.md) 與 [adapters-status.md](../../adapters-status.md) 為準。
 
 ---
 
@@ -15,7 +15,7 @@ history:
 ### 1.1 目前本機訊息契約的三個結構性缺口
 1. **長文內聯注入風險與字元截斷**：
    - `formatEnvelope()` 預設將完整 `msg.text` 直接內聯注入 `hc send`、`codex queue` 或 `agy agentapi` 命令列參數。在 Windows 上容易撞到命令列長度上限或特殊字元轉義問題，也提高了未經邊界隔離的 Prompt Injection 風險。
-2. **非 Store 來源注入缺乏 Provenance（[adapters-status.md](adapters-status.md#L66) 缺口 #4）**：
+2. **非 Store 來源注入缺乏 Provenance（[adapters-status.md](../../adapters-status.md#L66) 缺口 #4）**：
    - 由宿主直接注入的 `<hail>` 信封若未強制綁定 store 的 `message_id`，會出現「對話裡收到 `<hail>`，但本地 DB `messages` 卻查無紀錄、`drain`/`tail` 無法對帳」的幽靈訊息現象。
 3. **「佇列受理」與「實際已讀」語意混雜**：
    - 目前 `messages` 表的 `read_at` 與 `delivery_status` 無法誠實區分四種完全不同的狀態：
@@ -85,13 +85,13 @@ sequenceDiagram
 ## 四、演進路線（Wave 1 內部順序）
 
 1. **Step 1：Schema 擴充與 Provenance 強制對齊**
-   * 在 [store.mjs](../src/store.mjs) 的 `migrateSchema()`（`BEGIN IMMEDIATE`）為 `messages` 新增 `accepted_at`、`fetched_at`、`receipt_detail` 與 `envelope_mode`（`inline` | `pointer`），並維持 `read_at` 與既有 `delivery_status` 向後相容。
+   * 在 [store.mjs](../../../src/store.mjs) 的 `migrateSchema()`（`BEGIN IMMEDIATE`）為 `messages` 新增 `accepted_at`、`fetched_at`、`receipt_detail` 與 `envelope_mode`（`inline` | `pointer`），並維持 `read_at` 與既有 `delivery_status` 向後相容。
    * 強制所有宿主／Harness 注入路徑帶上 `message_id`（拒絕無 id 的匿名注入進入可追蹤路徑）。
 2. **Step 2：`hail read`、`hail msg` 與 `--json` 結構化錯誤**
    * 實作 `hail read <message_id>`（預設標記已讀或搭配 `--mark-read`）與唯讀 `hail msg <id>`。
-   * 實作 [bin/hail.mjs](../bin/hail.mjs) 在 `--json` 模式下的結構化錯誤輸出（`{ ok: false, code, retryable, error }`）。
+   * 實作 [bin/hail.mjs](../../../bin/hail.mjs) 在 `--json` 模式下的結構化錯誤輸出（`{ ok: false, code, retryable, error }`）。
 3. **Step 3：Pointer Envelope 門鈴模式與 `SKILL.md` 同步**
-   * 在 [router.mjs](../src/router.mjs) 加入 `--delivery-mode auto|inline|pointer`（`auto` 依字元數或換行閾值自動切換門鈴），於門鈴路徑停用 `agy`/`codex` 的提前 `consumeInbox`，並在各 Harness `SKILL.md` 教導收到 `[hail notice]` 時執行 `hail read <id>`。
+   * 在 [router.mjs](../../../src/router.mjs) 加入 `--delivery-mode auto|inline|pointer`（`auto` 依字元數或換行閾值自動切換門鈴），於門鈴路徑停用 `agy`/`codex` 的提前 `consumeInbox`，並在各 Harness `SKILL.md` 教導收到 `[hail notice]` 時執行 `hail read <id>`。
 
 ---
 
@@ -118,7 +118,7 @@ sequenceDiagram
   * 回傳：`message_id`, `ask_id`, `from_name`, `to_name`, `envelope_mode`, `delivery_status`, `created_at`, `accepted_at`, `fetched_at`, `replied_at`, `receipt_detail`。
 
 ### 5.3 `--json` 結構化錯誤碼
-* 在 [bin/hail.mjs](../bin/hail.mjs) 最外層 `.catch()` 檢查 `--json` 旗標：
+* 在 [bin/hail.mjs](../../../bin/hail.mjs) 最外層 `.catch()` 檢查 `--json` 旗標：
   * `target_not_found`（`retryable: false`）
   * `broadcast_ping_pong_blocked`（`retryable: false`）
   * `invalid_args`（`retryable: false`）
@@ -140,6 +140,6 @@ sequenceDiagram
 * **Test-3（結構化錯誤）**：`hail send missing-target hi --json` 回傳 `{ ok: false, code: "target_not_found", retryable: false }` 並以非零結束碼退出。
 
 ### 參考資料
-* 現行架構與缺口：[hail.architecture.md](specs/hail.architecture.md)、[adapters-status.md](adapters-status.md#L66)
+* 現行架構與缺口：[hail.architecture.md](../hail.architecture.md)、[adapters-status.md](../../adapters-status.md#L66)
 * 上游聯邦提案（Wave 4）：[cloud-relay-and-mcp-federation-proposal.md](cloud-relay-and-mcp-federation-proposal.md)
 * `trackman` 對接需求（Wave 1/2）：[trackman-coordination-parity-proposal.md](trackman-coordination-parity-proposal.md)

@@ -6,7 +6,7 @@ history:
 ---
 # 需求提案：Hail 無全域 Daemon 排程回呼與多步控制宏（`hail schedule`）
 
-> 本文件為架構演進與需求提案（Proposal），回答「`hail` 是否需要轉為常駐 Daemon 才能支援排程自我回呼（例如定時送給自己 `/new` 後接著 `/track-ingest ...`）」，並提出保留 `hail` 零常駐優勢的雙通道分層作法。現行已實作規格請以 [hail.architecture.md](specs/hail.architecture.md) 與 [adapters-status.md](adapters-status.md) 為準。
+> 本文件為架構演進與需求提案（Proposal），回答「`hail` 是否需要轉為常駐 Daemon 才能支援排程自我回呼（例如定時送給自己 `/new` 後接著 `/track-ingest ...`）」，並提出保留 `hail` 零常駐優勢的雙通道分層作法。現行已實作規格請以 [hail.architecture.md](../hail.architecture.md) 與 [adapters-status.md](../../adapters-status.md) 為準。
 
 ---
 
@@ -107,5 +107,5 @@ flowchart TB
 ### 參考資料
 * `D:\GitDev\trackman\skills\track-autopilot\scripts\scheduler.py`（Codex 綁定宿主 PID＋birth、檢查 `composer_empty` 與 `draft`、單一 in-flight token 驗證）
 * `D:\GitDev\trackman\skills\orca-collaboration\scripts\orca-agentctl.mjs`（`slash` / `rotate` 驗證 palette 與等待 `/new` 重置完成）
-* `hail` 無 daemon 決策脈絡：[origin-journey.md](origin-journey.md)
+* `hail` 無 daemon 決策脈絡：[origin-journey.md](../../origin-journey.md)
 * 關聯提案：[peer-inspection-and-activity-proposal.md](peer-inspection-and-activity-proposal.md)、[trackman-coordination-parity-proposal.md](trackman-coordination-parity-proposal.md)

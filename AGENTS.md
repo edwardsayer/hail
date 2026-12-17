@@ -11,10 +11,13 @@
 - `src/adapters/workspace/`：可插拔宿主控制面（`herdr` / `orca` / `osc` / `acp-host`）
 - `src/remote/`：跨主機 `machine --via` 與 `connect` 雙向 stdio NDJSON 中繼
 - `skills/hail/SKILL.md`：User-level Agent Skill 規範
+- `dev/planning/`：Track 規劃入口（`TRACK-{track}.md` 與未歸檔 `STAGE-{track}.{stage}.md`）
+- `dev/archive/stages/`：已完成或取消之歸檔 `STAGE`
+- `dev/specs/`：系統架構規格（`hail.architecture.md`）與演進提案（`proposals/`）
+- `dev/tests/`、`dev/scratch/`、`dev/track.config`：Stage DoD 證據報告、暫存與 Track 規劃設定
 - `dev/adapters-status.md`：**各 harness／workspace adapter 支援狀態、喚醒能力與已知缺口（改動 adapter 前必讀）**
-- `dev/backlog.md`：重要功能落實與 PoC 驗收紀錄
+- `dev/backlog.md`：歷史波次總覽與 Squad／Codex PoC 驗收紀錄（現行規劃見 `dev/planning/`）
 - `dev/origin-journey.md`：專案緣起、設計轉折與里程碑級演進脈絡
-- `dev/specs/hail.architecture.md`：系統架構與循序圖規格
 
 ## 常用驗證
 ```bash

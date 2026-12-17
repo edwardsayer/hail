@@ -6,7 +6,7 @@ history:
 ---
 # 需求提案：Hail 跨宿主唯讀觀測、原生 Transcript 尾讀與即時卡點感知（`hail peek`）
 
-> 本文件為架構演進與需求提案（Proposal），紀錄如何讓 `hail` 具備類似 Orca (`orca terminal read` / `orca agent read`) 與 Herdr (`hc read`) 的跨視窗執行狀況與上下文觀測能力，並透過「Host 環境 × Agent 能力」二維模型突破無 PTY 與普通終端的盲區。現行已實作規格請以 [hail.architecture.md](specs/hail.architecture.md) 與 [adapters-status.md](adapters-status.md) 為準。
+> 本文件為架構演進與需求提案（Proposal），紀錄如何讓 `hail` 具備類似 Orca (`orca terminal read` / `orca agent read`) 與 Herdr (`hc read`) 的跨視窗執行狀況與上下文觀測能力，並透過「Host 環境 × Agent 能力」二維模型突破無 PTY 與普通終端的盲區。現行已實作規格請以 [hail.architecture.md](../hail.architecture.md) 與 [adapters-status.md](../../adapters-status.md) 為準。
 
 ---
 
@@ -72,15 +72,15 @@ flowchart LR
 ## 四、演進路線
 
 1. **Phase 1：活動狀態分離 + Workspace `readScreen()` + `hail peek` 骨架**
-   * 在 [store.mjs](../src/store.mjs) 區分 `last_seen_at`（心律心跳）與 `last_activity_at`（真實工作活動），並讓 `pi` bridge 與各家 Hooks 更新 `status`（`working` / `tool` / `awaiting_human` / `idle`）與 `detail`。
+   * 在 [store.mjs](../../../src/store.mjs) 區分 `last_seen_at`（心律心跳）與 `last_activity_at`（真實工作活動），並讓 `pi` bridge 與各家 Hooks 更新 `status`（`working` / `tool` / `awaiting_human` / `idle`）與 `detail`。
    * 為 `herdr`（`hc read`）與 `orca`（`orca terminal read --screen` / `orca agent read`）實作 `readScreen()`。
    * 落地 `hail peek <target> [--screen] [--lines 40] [--json]`。
 2. **Phase 2：Harness `readTranscript()` 輕量尾讀器**
    * 在 `~/.hail/hosts/<sid>.json` 讓 `pi`（`getSessionFile()`）與 `claude-code`（hook `transcript_path`）公布檔案路徑；對 `codex`（`~/.codex/sessions/`）與 `agy`（`brain/<id>/.system_generated/logs/transcript.jsonl`）以 `session_id` 定位。
    * 實作固定讀取檔案最後 `~32KB`（避免整檔載入）的反向行解析器，抽出最後 $N$ 輪摘要。
 3. **Phase 3：ACP Host 事件映射、隱私隔離與跨機 `peek`**
-   * 在 [acp-host.mjs](../src/adapters/workspace/acp-host.mjs) 提供 helper，讓 ACP Proxy 收到 `tool_call` / `session/request_permission` 時即時同步 `hail status`。
-   * 支援 `HAIL_PEEK_DISABLE=1`（遮蔽內容只回狀態），並在 [connect.mjs](../src/remote/connect.mjs) 補上 `{ op: "peek" }`。
+   * 在 [acp-host.mjs](../../../src/adapters/workspace/acp-host.mjs) 提供 helper，讓 ACP Proxy 收到 `tool_call` / `session/request_permission` 時即時同步 `hail status`。
+   * 支援 `HAIL_PEEK_DISABLE=1`（遮蔽內容只回狀態），並在 [connect.mjs](../../../src/remote/connect.mjs) 補上 `{ op: "peek" }`。
 
 ---
 
@@ -131,7 +131,7 @@ flowchart LR
 2. **檔案格式演進**：各 Harness `transcript.jsonl` 屬內部實作格式，parser 必須採寬容解析（忽略未知欄位與壞行），壞掉時降級回 Layer 0 + Layer 2。
 
 ### 參考資料
-* `hail` 現行設計：[hail.architecture.md](specs/hail.architecture.md)、[adapters-status.md](adapters-status.md)、[orca.mjs](../src/adapters/workspace/orca.mjs)、[herdr.mjs](../src/adapters/workspace/herdr.mjs)
+* `hail` 現行設計：[hail.architecture.md](../hail.architecture.md)、[adapters-status.md](../../adapters-status.md)、[orca.mjs](../../../src/adapters/workspace/orca.mjs)、[herdr.mjs](../../../src/adapters/workspace/herdr.mjs)
 * 本機已驗證之跨工具 Session 儲存機制：
   * `C:\Users\user\.gemini\config\skills\relocate-agy-session-directory\SKILL.md`（`conversation_summaries.db`、`history.jsonl`）及實機 `brain/<id>/.system_generated/logs/transcript.jsonl`
   * `C:\Users\user\.jcode\skills\relocate-crush-session-directory\SKILL.md`（`.crush/crush.db`）

@@ -6,7 +6,7 @@ history:
 ---
 # 需求提案：以 Hail 全面取代 Trackman 中的 Orca 跨軌協作依賴
 
-> 本文件為架構演進與需求提案（Proposal），紀錄對 `D:\GitDev\trackman\skills\track-*` 全量盤點後，若要在 `trackman` 中完全以 `hail` 取代 `orca` / `orca-collaboration`，`hail` 必須補強的能力契約與雙方責任邊界。現行已實作規格請以 [hail.architecture.md](specs/hail.architecture.md) 與 [adapters-status.md](adapters-status.md) 為準。
+> 本文件為架構演進與需求提案（Proposal），紀錄對 `D:\GitDev\trackman\skills\track-*` 全量盤點後，若要在 `trackman` 中完全以 `hail` 取代 `orca` / `orca-collaboration`，`hail` 必須補強的能力契約與雙方責任邊界。現行已實作規格請以 [hail.architecture.md](../hail.architecture.md) 與 [adapters-status.md](../../adapters-status.md) 為準。
 
 ---
 
@@ -107,7 +107,7 @@ flowchart TB
 
 ### 5.4 `--json` 結構化錯誤輸出（安全不重送契約）
 * `trackman` 的核心鐵律是：**`submission_unknown` 絕不重送，`failed_before_send` 才可重試或修正**。
-* **作法**：在 [bin/hail.mjs](../bin/hail.mjs) 當 `values.json === true` 且發生錯誤時，捕捉例外並輸出標準 JSON：
+* **作法**：在 [bin/hail.mjs](../../../bin/hail.mjs) 當 `values.json === true` 且發生錯誤時，捕捉例外並輸出標準 JSON：
   ```json
   {
     "ok": false,
