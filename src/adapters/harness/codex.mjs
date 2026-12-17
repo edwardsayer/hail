@@ -2,9 +2,10 @@ import { execFile } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { mergeJsonHooks, removeJsonHooks } from "./hook-config.mjs";
-import { findAncestorHost } from "./host-identity.mjs";
+import { findAncestorHost, readHostHintRaw } from "./host-identity.mjs";
+import { findCodexSessionTranscript, readHarnessTranscript } from "../../transcript.mjs";
 
-const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"];
+const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
 
 const CODEX_HOST_PATTERNS = [/^codex(-[a-z0-9_]+-pc-windows-msvc)?\.exe$/i, /^codex(?:-[\w-]+-(?:linux|darwin)[\w-]*)?$/i];
 const CODEX_QUEUE_TIMEOUT_MS = 8000;
@@ -78,5 +79,20 @@ export const codexAdapter = {
   },
   async deliver(targetSession, envelope, _msg, options) {
     return queueCodexMessage(targetSession, envelope, options);
+  },
+  async readTranscript(session, { limit = 8, maxBytes = 32768, hostHintDir = "", env = process.env } = {}) {
+    const hint = readHostHintRaw(hostHintDir, session?.session_id);
+    if (hint?.peek_disabled) {
+      return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "peek_disabled_by_target" };
+    }
+    const codexHome = env.CODEX_HOME || path.join(os.homedir(), ".codex");
+    const transcriptPath =
+      hint?.transcript_path ||
+      session?.transcript_path ||
+      findCodexSessionTranscript(session?.session_id, { codexHome });
+    if (!transcriptPath) {
+      return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "codex transcript not found" };
+    }
+    return readHarnessTranscript("codex", transcriptPath, { limit, maxBytes });
   },
 };

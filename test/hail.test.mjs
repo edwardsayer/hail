@@ -163,7 +163,7 @@ test("Codex installation preserves existing hooks and uses the hook payload sess
     const installed = fs.readFileSync(hooksPath, "utf8");
     const { hooks } = JSON.parse(installed);
     assert.deepEqual(hooks.SessionStart[0], existing.hooks.SessionStart[0]);
-    assert.deepEqual(first.hooks_added, ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"]);
+    assert.deepEqual(first.hooks_added, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]);
     assert.deepEqual(JSON.parse(run(installArgs)).hooks_added, []);
     assert.equal(fs.readFileSync(hooksPath, "utf8"), installed);
 
@@ -760,7 +760,7 @@ test("claude-code adapter install writes user skill and merges hooks without clo
     assert.equal(first.installed, true);
     assert.equal(first.path, path.join(skillDir, "SKILL.md"));
     assert.ok(fs.existsSync(first.path));
-    assert.deepEqual(first.hooks_added.sort(), ["PostToolUse", "SessionEnd", "SessionStart", "Stop"]);
+    assert.deepEqual(first.hooks_added.sort(), ["PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"]);
     assert.ok(first.backup && fs.existsSync(first.backup));
 
     const afterFirst = JSON.parse(fs.readFileSync(settingsPath, "utf8"));

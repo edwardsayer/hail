@@ -39,6 +39,13 @@ export function createHarnessRegistry(customAdapters = []) {
       }
       return adapter.deliver(targetSession, envelope, msg, options);
     },
+    async readTranscript(targetSession, options = {}) {
+      const adapter = byId.get(resolveId(targetSession?.harness));
+      if (!adapter || typeof adapter.readTranscript !== "function") {
+        return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "harness adapter has no readTranscript" };
+      }
+      return adapter.readTranscript(targetSession, options);
+    },
     async install(id, opts = {}) {
       const resolved = resolveId(id);
       const adapter = byId.get(resolved);

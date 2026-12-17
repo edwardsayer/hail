@@ -5,8 +5,10 @@ import { isWaiterActive, resolveRewakeDir } from "../../rewake.mjs";
 import { SKILL_TEXT } from "../../skill.mjs";
 import { resolveHomeDir } from "../../store.mjs";
 import { mergeJsonHooks, removeJsonHooks, removeSkillFile } from "./hook-config.mjs";
+import { readHostHintRaw } from "./host-identity.mjs";
+import { readHarnessTranscript } from "../../transcript.mjs";
 
-const HOOK_EVENTS = ["SessionStart", "PostToolUse", "Stop", "SessionEnd"];
+const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
 
 function hookCommand(event) {
   return `hail hook ${event} --harness claude-code`;
@@ -115,5 +117,16 @@ ${SKILL_TEXT.trimEnd()}
       return { status: "woken", detail: "claude asyncRewake waiter active" };
     }
     return { status: "queued", detail: "awaiting Claude hook drain (PostToolUse/Stop) or watcher" };
+  },
+  async readTranscript(session, { limit = 8, maxBytes = 32768, hostHintDir = "" } = {}) {
+    const hint = readHostHintRaw(hostHintDir, session?.session_id);
+    if (hint?.peek_disabled) {
+      return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "peek_disabled_by_target" };
+    }
+    const transcriptPath = hint?.transcript_path || session?.transcript_path || "";
+    if (!transcriptPath) {
+      return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "claude transcript_path missing in hosts hint" };
+    }
+    return readHarnessTranscript("claude-code", transcriptPath, { limit, maxBytes });
   },
 };

@@ -41,6 +41,8 @@ description: Cross-harness CLI walkie-talkie for multi-agent messaging and idle 
   `hail read <id> [--peek] [--json]`
 - Inspect delivery receipt for a message or broadcast (strictly read-only):
   `hail msg <id> [--json]`
+- Read-only peer inspection (prefers transcript tail, or `--screen` for workspace screen / agent-read; never wakes peer, supports `HAIL_PEEK_DISABLE=1`):
+  `hail peek <target> [--screen] [--lines 40] [--limit 8] [--json]`
 - Read unread messages:
   `hail drain [--mark-read]`
 - Wait for one inbound message (pull fallback when push delivery is unavailable):
@@ -79,7 +81,7 @@ description: Cross-harness CLI walkie-talkie for multi-agent messaging and idle 
 - Install / remove an integration (skill file or hooks):
   `hail install <pi|claude|codex|agy>`, `hail uninstall <...>`; add `--dry-run` to preview.
 - Claude Code and Codex receive inbound messages as hook output (`additionalContext`), driven by
-  `hail hook <SessionStart|PostToolUse|Stop|SessionEnd>` entries in their settings. Installing also
+  `hail hook <SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|Stop|SessionEnd>` entries in their settings (which also sync `last_activity_at` / `current_tool` and `transcript_path`). Installing also
   migrates legacy `hail register…` / `hail drain…` hooks instead of leaving two competing sets.
 - Workspace adapters (`herdr`, `orca`, `acp-host`, `osc`) need no install; they read host env/CLI:
   `hail workspaces list`.

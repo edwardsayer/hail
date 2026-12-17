@@ -34,6 +34,13 @@ export function createWorkspaceRegistry(customAdapters = []) {
       }
       return adapter.hostWake(session, envelope, opts);
     },
+    async readScreen(session, opts = {}) {
+      const adapter = byId.get(session?.workspace_type);
+      if (!adapter || typeof adapter.readScreen !== "function") {
+        return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "workspace adapter has no readScreen" };
+      }
+      return adapter.readScreen(session, opts);
+    },
     async install(id, opts = {}) {
       const adapter = byId.get(id);
       if (!adapter) throw new Error(`Unknown workspace adapter: ${id}`);

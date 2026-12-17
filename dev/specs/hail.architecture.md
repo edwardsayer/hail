@@ -286,7 +286,7 @@ sequenceDiagram
 
 ## 實作現況與限制
 
-- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／預留 `mcp`）、relay 重連與跨機 Loop Guard 均已實作；`node --test test/*.test.mjs` 全數通過（69 tests）。
+- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／預留 `mcp`）、relay 重連與跨機 Loop Guard、以及跨宿主活性分離與 `hail peek` 均已實作；`node --test test/*.test.mjs` 全數通過（74 tests）。
 - **已驗證前提**：
   - `concord inbox watch --once` 配合 `ANTIGRAVITY_AGENTAPI_EXE` 清理可作為 Agy 喚醒器（2026-12-01 實測通過）。
   - Agy 會把 `ANTIGRAVITY_CONVERSATION_ID`（當前 conversation id）、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN` 注入 agent 執行指令的 shell 環境；此為 `agy.exe` 內嵌工具文件的明文說明（2026-12-06 以 binary 靜態檢視確認，同時其 `.cmd` shim 亦會設定該變數），故可作為穩定身分來源。
@@ -299,7 +299,8 @@ sequenceDiagram
   - pid 掃描成本：Windows `Get-CimInstance` 約 0.8 秒，因此 (a) bridge 於 `~/.hail/hosts/<session>.json` 公布真實 PID（`pid_source=host-file:*`），(b) 掃描結果寫入 tmpdir 快取（命中 10 分鐘／未命中 60 秒）。
   - CLI 慣例：`reg`／`unreg` 為短名，`register`／`unregister` 保留相容；`reg --force` 先刪除當前 session row 再重建（疑難排解用），一般改名改用 `reg --reset-name`。
   - Herdr tab 查詢有 2 秒 timeout 與 graceful fallback（回到 `HC_TERMINAL_ID`）；合成 env（測試）不會 spawn `hc`。
-- **待實作驗證**：Orca Terminal / T3 Code 的具體 Tab 命名 API 已查証；`mcp` Transport（`mcp2cli` 整合與 cursor 離線補收）、雲端中樞與實際遠端主機（VPS/SSH）上的長時間重連穩定度，分屬後續 stage（`remote.mcp2cli-transport`、`remote.cloud-relay-hub`）驗証後回填。
+- **2026-12-17（Wave 2 `core.peer-inspection-activity`）**：在 `store.mjs` 分離心跳 `last_seen_at` 與真實工作活動 `last_activity_at`／`current_tool`，並由 `pi` bridge、各家 hooks 與 `acp-host`（`reportHostActivity`／`reportAcpEvent`）同步；補齊 `herdr`/`orca` `readScreen()`（嚴格過濾 Orca `draft`）、4 家 Harness 32KB 反向尾讀 `readTranscript()`（`src/transcript.mjs`），以及嚴格唯讀的 `hail peek`（`<hail-peek>` 防注入框架與 `HAIL_PEEK_DISABLE=1`）。
+- **待實作驗證**：T3 Code Adapter（維持 backlog）、`mcp` Transport（`mcp2cli` 整合與 cursor 離線補收）、雲端中樞與實際遠端主機（VPS/SSH）上的長時間重連穩定度，將於後續實作 stage 驗證後回填此節。
 
 ---
 

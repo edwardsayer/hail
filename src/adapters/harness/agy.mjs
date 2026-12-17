@@ -5,7 +5,8 @@ import path from "node:path";
 import { SKILL_TEXT } from "../../skill.mjs";
 import { resolveHomeDir } from "../../store.mjs";
 import { mergeNamedJsonHook, removeNamedJsonHook, removeSkillFile } from "./hook-config.mjs";
-import { hostHintFileName, resolveHostIdentity } from "./host-identity.mjs";
+import { hostHintFileName, isPeekDisabled, mergeHostHint, readHostHintRaw, resolveHostIdentity } from "./host-identity.mjs";
+import { readHarnessTranscript } from "../../transcript.mjs";
 
 const AGY_SEND_TIMEOUT_MS = 8000;
 const AGY_HOOK_NAME = "hail";
@@ -40,9 +41,7 @@ export function writeAgyEndpoint(
   const csrfToken = String(env?.ANTIGRAVITY_CSRF_TOKEN || "").trim();
   if (!hostHintDir || !sessionId || !lsAddress || !csrfToken) return false;
 
-  const filePath = path.join(hostHintDir, hostHintFileName(sessionId));
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
-  const payload = {
+  const patch = {
     session_id: sessionId,
     harness: "antigravity",
     pid: Number(pid) || 0,
@@ -52,19 +51,8 @@ export function writeAgyEndpoint(
     csrf_token: csrfToken,
     agentapi_exe: String(env?.ANTIGRAVITY_AGENTAPI_EXE || "").trim() || "agy",
   };
-  try {
-    fs.mkdirSync(hostHintDir, { recursive: true });
-    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmpPath, filePath);
-    return true;
-  } catch {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // ignore cleanup error
-    }
-    return false;
-  }
+  if (isPeekDisabled(env)) patch.peek_disabled = true;
+  return mergeHostHint(hostHintDir, sessionId, patch, { env });
 }
 
 export function readAgyEndpoint(hostHintDir, sessionId) {
@@ -244,5 +232,20 @@ ${SKILL_TEXT.trimEnd()}
   },
   async deliver(targetSession, envelope, msg, options) {
     return deliverAgyMessage(targetSession, envelope, msg, options);
+  },
+  async readTranscript(session, { limit = 8, maxBytes = 32768, hostHintDir = "", env = process.env } = {}) {
+    const hint = readHostHintRaw(hostHintDir, session?.session_id);
+    if (hint?.peek_disabled) {
+      return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "peek_disabled_by_target" };
+    }
+    const agyHome = env.ANTIGRAVITY_HOME || path.join(os.homedir(), ".gemini", "antigravity-cli");
+    const defaultPath = session?.session_id
+      ? path.join(agyHome, "brain", session.session_id, ".system_generated", "logs", "transcript.jsonl")
+      : "";
+    const transcriptPath = hint?.transcript_path || session?.transcript_path || defaultPath;
+    if (!transcriptPath) {
+      return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "antigravity transcript path missing" };
+    }
+    return readHarnessTranscript("antigravity", transcriptPath, { limit, maxBytes });
   },
 };

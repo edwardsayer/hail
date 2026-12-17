@@ -2,7 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveHostIdentity, PI_ID_ENV_CHAIN, PI_HOST_PATTERNS } from "./host-identity.mjs";
+import { readHostHintRaw, resolveHostIdentity, PI_ID_ENV_CHAIN, PI_HOST_PATTERNS } from "./host-identity.mjs";
+import { readHarnessTranscript } from "../../transcript.mjs";
 
 const CLI_BIN_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../bin/hail.mjs");
 const PKG_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../package.json");
@@ -109,23 +110,35 @@ function hostHintPath(id) {
   return path.join(dir, \`\${safe}.json\`);
 }
 
-// 公布真實 host pid，讓之後的 CLI 子進程（hail reg 等）零延遲取得，不用掃程表。
-function publishHostHint(id, source) {
+// 公布真實 host pid 與 transcript 路徑，讓之後的 CLI 子進程零延遲取得。
+function publishHostHint(id, source, ctx) {
   try {
     const file = hostHintPath(id);
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(
-      file,
-      JSON.stringify({
-        session_id: id,
-        pid: process.pid,
-        harness: "pi",
-        id_source: source,
-        bridge_version: BRIDGE_VERSION,
-        at: Date.now(),
-      }),
-      "utf8"
-    );
+    let existing = {};
+    try {
+      existing = JSON.parse(fs.readFileSync(file, "utf8")) || {};
+    } catch {}
+    const peekDisabled = process.env.HAIL_PEEK_DISABLE === "1";
+    const sessionFile = peekDisabled
+      ? ""
+      : String(ctx?.sessionManager?.getSessionFile?.() || process.env.PI_SESSION_FILE || existing.transcript_path || "").trim();
+    const payload = {
+      ...existing,
+      session_id: id,
+      pid: process.pid,
+      harness: "pi",
+      id_source: source,
+      bridge_version: BRIDGE_VERSION,
+      peek_disabled: peekDisabled,
+      at: Date.now(),
+    };
+    if (peekDisabled) {
+      delete payload.transcript_path;
+    } else if (sessionFile) {
+      payload.transcript_path = sessionFile;
+    }
+    fs.writeFileSync(file, JSON.stringify(payload), "utf8");
   } catch {}
 }
 
@@ -136,15 +149,49 @@ function clearHostHint(id) {
 export default function hailBridge(pi) {
   let sessionId = "";
   let sessionIdSource = "";
+  let lastCtx = null;
   const hostPid = String(process.pid);
   let child = null;
   let stopped = false;
   let lastPublish = 0;
 
+  function reportActivity(status, detail = "", tool = "") {
+    if (!sessionId || stopped) return;
+    try {
+      const args = [
+        ${binLit},
+        "status",
+        "--status",
+        status,
+        "--detail",
+        detail,
+        "--tool",
+        tool,
+        "--session",
+        sessionId,
+        "--id-source",
+        sessionIdSource,
+        "--pid",
+        hostPid,
+        "--pid-source",
+        "flag:--pid",
+        "--harness",
+        "pi",
+      ];
+      const proc = spawn(${nodeLit}, args, {
+        stdio: "ignore",
+        windowsHide: true,
+        detached: false,
+      });
+      proc.on("error", () => {});
+      proc.unref?.();
+    } catch {}
+  }
+
   function startWatch() {
     if (child || stopped) return;
     if (Date.now() - lastPublish > 30000) {
-      publishHostHint(sessionId, sessionIdSource);
+      publishHostHint(sessionId, sessionIdSource, lastCtx);
       lastPublish = Date.now();
     }
     // 定期結束並重啟 watcher，讓 watchInbox 的 upsertSession 每 30 秒刷新 presence。
@@ -187,6 +234,7 @@ export default function hailBridge(pi) {
       stopped = true;
       return;
     }
+    lastCtx = ctx;
     const identity = resolveBridgeIdentity(ctx);
     if (sessionId && sessionId !== identity.id) {
       unregister(sessionId, sessionIdSource);
@@ -194,9 +242,28 @@ export default function hailBridge(pi) {
     }
     sessionId = identity.id;
     sessionIdSource = identity.source;
-    publishHostHint(sessionId, sessionIdSource);
+    publishHostHint(sessionId, sessionIdSource, ctx);
     lastPublish = Date.now();
     startWatch();
+  });
+
+  pi.on("agent_start", () => {
+    if (!stopped && sessionId) reportActivity("working", "", "");
+  });
+
+  pi.on("tool_execution_start", (ev) => {
+    if (!stopped && sessionId) {
+      const tool = String(ev?.toolName || ev?.name || ev?.tool || "").trim();
+      reportActivity("tool", tool, tool);
+    }
+  });
+
+  pi.on("tool_execution_end", () => {
+    if (!stopped && sessionId) reportActivity("working", "", "");
+  });
+
+  pi.on("agent_end", () => {
+    if (!stopped && sessionId) reportActivity("idle", "", "");
   });
 
   pi.on("session_shutdown", () => {
@@ -272,5 +339,16 @@ export const piAdapter = {
   async deliver() {
     // Pi extension watches SQLite via \`hail watch --once\` and triggers turn natively.
     return { status: "woken", detail: "delivered to Pi extension watcher" };
+  },
+  async readTranscript(session, { limit = 8, maxBytes = 32768, hostHintDir = "" } = {}) {
+    const hint = readHostHintRaw(hostHintDir, session?.session_id);
+    if (hint?.peek_disabled) {
+      return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "peek_disabled_by_target" };
+    }
+    const transcriptPath = hint?.transcript_path || session?.transcript_path || "";
+    if (!transcriptPath) {
+      return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "pi transcript_path missing in hosts hint" };
+    }
+    return readHarnessTranscript("pi", transcriptPath, { limit, maxBytes });
   },
 };
