@@ -235,6 +235,8 @@ export async function dispatchMessage(
     fromFile = false,
     queuedAtRelay = null,
     relayedAt = null,
+    messageId = null,
+    createdAt = null,
   }
 ) {
   if (!to || !text) {
@@ -249,6 +251,26 @@ export async function dispatchMessage(
       code: "invalid_args",
       retryable: false,
     });
+  }
+
+  // 冪等去重（遠端中繼補收）：同一 message_id 已落盤就不重複寫入／喚醒。
+  if (messageId) {
+    const existing = getMessage(store.db, messageId);
+    if (existing) {
+      return {
+        ok: true,
+        duplicate: true,
+        message_id: existing.message_id,
+        ask_id: existing.ask_id ?? null,
+        to: existing.to_name,
+        delivery: "duplicate",
+        delivery_detail: "idempotent skip: message already stored",
+        hop_count: existing.hop_count,
+        max_hops: existing.max_hops,
+        expects_reply: Boolean(existing.expects_reply),
+        loop_guard_capped: false,
+      };
+    }
   }
 
   const existingSender = getSession(store.db, senderIdentity.session_id);
@@ -545,7 +567,7 @@ export async function dispatchMessage(
   }
 
   const effectiveRoom = roomRes.effectiveRoom;
-  const message_id = crypto.randomUUID();
+  const message_id = messageId || crypto.randomUUID();
   const finalAskId = askId || (effectiveExpectsReply ? `ask-${message_id.slice(0, 8)}` : null);
 
   let msg;
@@ -584,6 +606,7 @@ export async function dispatchMessage(
     envelope_mode: envelopeMode,
     queued_at_relay: queuedAtRelay,
     relayed_at: relayedAt,
+    ...(createdAt !== null && createdAt !== undefined ? { created_at: createdAt } : {}),
     });
     store.db.exec("COMMIT");
   } catch (error) {

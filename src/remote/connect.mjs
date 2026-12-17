@@ -1,5 +1,5 @@
-import { openStore } from "../store.mjs";
-import { dispatchMessage } from "../router.mjs";
+import { getMessage, openStore } from "../store.mjs";
+import { dispatchMessage, whoAgents } from "../router.mjs";
 import { createTransportRegistry } from "../adapters/transport/registry.mjs";
 import { getMachine, getLocalMachineName } from "../adapters/transport/machines.mjs";
 
@@ -51,12 +51,14 @@ export function startRemoteRelay({
           ? m.to_name.slice(localMachine.length + 1)
           : m.to_name;
         const fromName = m.from_name.includes("/") ? m.from_name : `${machineName}/${m.from_name}`;
+        const taintLabels = Array.isArray(m.taint_labels) ? m.taint_labels.filter(Boolean) : [];
         const sender = {
           session_id: `${machineName}/${m.from_session || fromName}`,
           name: fromName,
           harness: "remote",
           cwd: machineName,
           capabilities: ["remote"],
+          ...(taintLabels.length > 0 ? { taint_labels: taintLabels } : {}),
         };
         const res = await dispatchMessage(store, registry, sender, {
           to: target,
@@ -70,15 +72,42 @@ export function startRemoteRelay({
           maxHops: m.max_hops || 5,
           queuedAtRelay: m.queued_at_relay ?? null,
           relayedAt: m.relayed_at ?? Date.now(),
+          // mcp Hub 入站：保留 hub message_id（幂等去重）、created_at，強制 Pointer 門鈴與 DIFC taint 標記
+          ...(m.message_id ? { messageId: m.message_id } : {}),
+          ...(m.created_at !== undefined && m.created_at !== null ? { createdAt: m.created_at } : {}),
+          ...(m.force_pointer === true ? { deliveryMode: "pointer" } : {}),
+          ...(taintLabels.length > 0 ? { allowIfcOverride: true } : {}),
         });
         if (typeof onRelay === "function") onRelay({ inbound: m, dispatched: res });
+        return res;
       } catch (err) {
         if (typeof onRelay === "function") {
           onRelay({ inbound: m, error: err?.message || String(err) });
         }
+        return { ok: false, error: err?.message || String(err) };
       }
     },
-    { localMachine, explicitHome, ...relayOptions }
+    {
+      localMachine,
+      explicitHome,
+      ...relayOptions,
+      // `fetched_by_agent`（fetched_at 非空）→ mcp transport 對 Hub 回傳 room_ack
+      lookupMessage: (id) => {
+        if (!store) return null;
+        const row = getMessage(store.db, id);
+        return row ? { fetched: Boolean(row.fetched_at), delivery_status: row.delivery_status } : null;
+      },
+      // 輕量 Hub 成員心跳：只帶邏輯在線名單（避免高頻 presence 同步）
+      presence: () => {
+        if (!store) return [];
+        return whoAgents(store, { includeAll: false }).map((s) => ({
+          name: s.name,
+          harness: s.harness,
+          status: s.status,
+          workspace: s.workspace_type || "",
+        }));
+      },
+    }
   );
 
   store = openStore(explicitHome);

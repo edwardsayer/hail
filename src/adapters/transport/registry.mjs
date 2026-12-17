@@ -43,8 +43,7 @@ export function createTransportRegistry({ customAdapters = [] } = {}) {
         capabilities: [...(a.capabilities || [])],
         reserved: Boolean(a.reserved),
         ...a.available(),
-      })),
-    get: (id) => byId.get(id) || null,
+      })),    get: (id) => byId.get(id) || null,
     resolve,
 
     async send(machineName, envelopeMeta = {}, opts = {}) {
@@ -69,7 +68,7 @@ export function createTransportRegistry({ customAdapters = [] } = {}) {
       if (!machine) throw new Error(`Unknown machine: ${label}`);
       const adapter = resolve(machine);
       if (!adapter) throw new Error(`No transport adapter for machine: ${machine.name}`);
-      const avail = adapter.available();
+      const avail = adapter.available({ machine, env: opts.env });
       if (!avail.available) {
         throw new Error(`Transport ${adapter.id} is unavailable: ${avail.reason || "unknown reason"}`);
       }
@@ -97,7 +96,7 @@ export function createTransportRegistry({ customAdapters = [] } = {}) {
           detail: `No transport adapter for machine: ${machine.name}`,
         };
       }
-      return adapter.syncSince(cursor, { ...opts, machineName: machine.name });
+      return adapter.syncSince(cursor, { ...opts, machine, machineName: machine.name });
     },
 
     async healthCheck(machineName, opts = {}) {
