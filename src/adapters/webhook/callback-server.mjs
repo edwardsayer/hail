@@ -301,7 +301,7 @@ export function createWebhookCallbackHandler({
           ok: false,
           code: "callback_filtered",
           callback_persisted: false,
-          reason: result.reason || "callback_not_persisted",
+          reason: "policy_filtered",
           error: "callback reply was filtered by local policy and was not persisted",
         });
       }

@@ -1178,7 +1178,7 @@ test("webhook callback rejects configured remote askers before bypassing local r
     upsertSession(store.db, {
       session_id: "unconfigured-host/remote-session",
       name: "remote-agent",
-      harness: "remote",
+      harness: "pi",
       cwd: "unconfigured-host",
       pid: 0,
       capabilities: ["remote"],
@@ -1207,6 +1207,40 @@ test("webhook callback rejects configured remote askers before bypassing local r
     assert.equal(unconfiguredResponse.json.code, "remote_asker_unsupported");
     assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
     assert.equal(getMessage(store.db, "unconfigured-parent-message").replied_at, null);
+
+    upsertSession(store.db, {
+      session_id: "legacy-remote/remote-session",
+      name: "legacy-remote-agent",
+      harness: "remote",
+      cwd: "legacy-remote",
+      pid: 0,
+      capabilities: [],
+      room: "global",
+      name_is_default: 1,
+    });
+    insertMessage(store.db, {
+      message_id: "legacy-remote-parent-message",
+      ask_id: "legacy-remote-parent-ask",
+      from_session: "legacy-remote/remote-session",
+      from_name: "legacy-remote-agent",
+      to_session: webhookSessionId("remote-bot"),
+      to_name: "remote-bot",
+      text: "legacy remote ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+    const legacyResponse = await postCallback(server.url, {
+      alias: "remote-bot",
+      secret: SECRET,
+      payload: { ask_id: "legacy-remote-parent-ask", text: "legacy remote reply" },
+    });
+    assert.equal(legacyResponse.status, 409);
+    assert.equal(legacyResponse.json.code, "remote_asker_unsupported");
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
+    assert.equal(getMessage(store.db, "legacy-remote-parent-message").replied_at, null);
+
   } finally {
     if (server) await server.close();
     store.close();
@@ -1285,7 +1319,8 @@ test("filtered callback does not claim or rate-limit an unpersisted reply", asyn
     assert.equal(response.json.ok, false);
     assert.equal(response.json.code, "callback_filtered");
     assert.equal(response.json.callback_persisted, false);
-    assert.equal(response.json.reason, "room_isolation_blocked");
+    assert.equal(response.json.reason, "policy_filtered");
+    assert.equal(JSON.stringify(response.json).includes("room_isolation_blocked"), false);
     assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = ?").get(parent.message_id).count, 0);
     assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
     assert.equal(getMessage(store.db, parent.message_id).replied_at, null);
