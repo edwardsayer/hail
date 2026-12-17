@@ -48,6 +48,8 @@ import { formatPeekOutput, peekSession } from "../src/peek.mjs";
 import { addMachine, getLocalMachineName, getMachine, listMachines, parseRemoteTarget, removeMachine } from "../src/remote/machines.mjs";
 import { runConnectServer, startRemoteRelay } from "../src/remote/connect.mjs";
 import { createTransportRegistry } from "../src/adapters/transport/registry.mjs";
+import { startHubServer } from "../src/hub/server.mjs";
+import { startCli2McpServer } from "../src/hub/cli2mcp.mjs";
 import {
   dispatchMessage,
   drainInbox,
@@ -108,6 +110,8 @@ Commands:
   connect                  Start stdio NDJSON relay server or connect to peer
   transports               List transport adapters (list)
   webhook                  Manage HTTP Webhook Bot nodes (add | ls | rm | serve)
+  hub                      Always-on cloud relay Hub (serve: MCP 2026-07-28 /mcp + /webhooks)
+  cli2mcp                  Thin edge MCP server bridging the local hail store (serve)
                            add: --url <endpoint> --hmac-secret-env <ENV> [--callback-url <url>]
                            serve: loopback callback endpoint (--port 8787 --host 127.0.0.1)
   ui                       Start the read-only local dashboard (Node HTTP + SSE)
@@ -162,6 +166,8 @@ Global Options:
   --timeout-ms <ms>        With webhook add: HTTP timeout (default 10000)
   --host <addr>            With webhook serve: bind address (default 127.0.0.1)
   --port <n>               With webhook serve: listen port (default 8787)
+  --db <path>              With hub serve: SQLite path (default <home>/hub.db)
+  --ttl-ms <ms>            With hub serve: message TTL in ms (default 7 days)
   --if-idle                With send/schedule: defer until target is idle (and no user draft)
   --in <duration>          With schedule add: one-shot delay (e.g. 10s, 15m, 1h30m)
   --every <duration>       With schedule add: repeating interval (e.g. 5m, 1h)
@@ -284,6 +290,8 @@ async function main() {
       port: { type: "string" },
       interval: { type: "string" },
       open: { type: "boolean", default: false },
+      db: { type: "string" },
+      "ttl-ms": { type: "string" },
       subscribe: { type: "string" },
       peer: { type: "string" },
       as: { type: "string" },
@@ -543,6 +551,58 @@ async function main() {
       return;
     }
     throw new Error(`Unknown webhook subcommand: ${sub}`);
+  }
+
+  if (cmd === "hub") {
+    const sub = positionals[1] || "serve";
+    if (sub === "serve") {
+      const hub = await startHubServer({
+        explicitHome: values.home,
+        dbPath: values.db,
+        host: values.host || "127.0.0.1",
+        port: values.port !== undefined ? Number(values.port) : 8787,
+        ttlMs: values["ttl-ms"] !== undefined ? Number(values["ttl-ms"]) : undefined,
+      });
+      output(
+        { url: hub.url, host: hub.host, port: hub.port, db_path: hub.dbPath },
+        values.json,
+        (info) => `hail-hub listening on ${info.url} (db=${info.db_path}; Ctrl+C to stop)`
+      );
+      await new Promise((resolve) => {
+        const stop = () => {
+          hub.close().then(resolve);
+        };
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+      });
+      return;
+    }
+    throw new Error(`Unknown hub subcommand: ${sub}`);
+  }
+
+  if (cmd === "cli2mcp") {
+    const sub = positionals[1] || "serve";
+    if (sub === "serve") {
+      const edge = await startCli2McpServer({
+        explicitHome: values.home,
+        host: values.host || "127.0.0.1",
+        port: values.port !== undefined ? Number(values.port) : 8788,
+      });
+      output(
+        { url: edge.url, host: edge.host, port: edge.port },
+        values.json,
+        (info) => `hail-cli2mcp listening on ${info.url} (Ctrl+C to stop)`
+      );
+      await new Promise((resolve) => {
+        const stop = () => {
+          edge.close().then(resolve);
+        };
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+      });
+      return;
+    }
+    throw new Error(`Unknown cli2mcp subcommand: ${sub}`);
   }
 
   if (cmd === "connect") {
