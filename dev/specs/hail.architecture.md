@@ -9,6 +9,7 @@ history:
   - "2026-12-17: 新增 Transport Adapter 第三軸（ssh/via/reserved mcp）、relay 回條欄位（queued_at_relay/relayed_at）與跨機 Loop Guard 規格"
   - "2026-12-17: mcp transport（mcp2cli events poll/stream、游標續傳、room_ack）、Hub 入站 Pointer+DIFC taint 與跨機 peek 規格"
   - "2026-12-17: 拍板 Hybrid 運行模型：本機協作維持無 Daemon SQLite WAL 直連；遠端連線池與 WebUI 統一收斂為選配單一 Local Gateway"
+  - "2026-12-17: 拍板 Route 3A（Node VPS hail-hub）並新增 §3.7 雲端中繼郵局（MCP 2026-07-28 / Webhook Ingress / cli2mcp）規格"
 ---
 # hail.architecture — 去中心化跨 Harness CLI 對講機系統架構與規格
 
@@ -268,6 +269,23 @@ sequenceDiagram
 - **跨機 `{ op: "peek" }`**：`connect` server（ssh/via）新增 `peek` op；`hail peek <machine>/<agent>` 先本地 `assertCanPeek`（`writer`／`--no-peek` 委託邊界），再經 Transport 送 `{op:"peek", target, screen, lines, limit, callerSession, redact}`。目標端仍受自身 `HAIL_PEEK_DISABLE`／host hint `peek_disabled` 約束；结果 `target_sensitivity_labels` 回傳後對呼叫方施以 taint。
 - **`healthCheck()`**：透過 `{ op: "ping" }`（ssh/via）或 `events poll --limit 1`（mcp）回傳 `{ ok, reachable, transport, status, latency_ms, pong, error }`（未知 machine → `unknown_machine`；程序退出 → `unreachable`；mcp2cli 未安裝 → `unavailable`）。`hail doctor` 於 `optional.mcp2cli` 回報選配状態，未安裝不計 warn／error。
 
+#### 3.7 Always-on 雲端中繼郵局 `hail-hub`（Route 3A：Node VPS，MCP `2026-07-28`）
+
+> **路線決策（2026-12-17 22:39 使用者拍板 Route 3A — Node VPS `hail-hub`）**：不採 Cloudflare Workers + Durable Objects（3B）。理由：可與本機 `hail` 共用 `node:sqlite` 儲存語意、零重型依賴（純 Node.js 24 ESM + `node:http` + `node:sqlite`，不引入 `@modelcontextprotocol/sdk`）、可常駐於任何免費／低價 VPS 或容器，並在同一 repo 內以 `node --test` 完整驗証。
+
+程式位置：`src/hub/`（`store.mjs`、`protocol.mjs`、`server.mjs`、`cli2mcp.mjs`、`http.mjs`）；CLI：`hail hub serve [--host] [--port 8787] [--db <path>] [--ttl-ms <ms>]`、`hail cli2mcp serve [--host] [--port 8788]`。
+
+- **中繼儲存（`src/hub/store.mjs`）**：SQLite WAL（預設 `<home>/hub.db`）。`hub_messages` 以 `seq INTEGER PRIMARY KEY AUTOINCREMENT` 為單調遞增 cursor（對外字串 `c<seq>`）；`message_id` 全域唯一，重複 `message_id` 丮等回傳既有列（不新增 cursor）。每筆 `expires_at = now + ttlMs`（預設 7 天），`pruneHub()` 清除過期訊息／訂閱／任務／成員。回條時間戳：`queued_at_relay`（入列時刻，初始 `delivery_status='queued_at_relay'`）→ `relayed_at`（被 `events/poll|stream` 拉出，狀態 `relayed`）→ `fetched_at`（`room_fetch`，狀態 `fetched`）→ `room_ack_at`（`room_ack`，狀態 `room_acked`）；時間戳皆 COALESCE 保留第一次寫入。
+- **Loop Guard（Hub 端）**：重用 `src/adapters/transport/loop-guard.mjs` 的 `applyLoopGuard()`。回覆未帶 `hop_count` 時由 parent 訊息 `hop_count + 1` 遞增（`max_hops` 繼承 parent）；達 `hop_count >= max_hops` 強制 `expects_reply=false` 並回報 `loop_guard_capped: true`。
+- **MCP `2026-07-28` stateless JSON-RPC（`POST /mcp`）**：
+  - `initialize` → `protocolVersion: "2026-07-28"`；`ping`；`tools/list`；`tools/call`。
+  - Tools：`room_send`（回 `{message_id, cursor, delivery:"queued_at_relay", queued_at_relay, ask_id, expects_reply, hop_count, max_hops, loop_guard_capped}`）、`room_fetch`（回完整 message，記 `fetched_at`）、`room_ack`（記 `room_ack_at`）；找不到回 JSON-RPC `-32004 message_not_found`。
+  - `io.modelcontextprotocol/events`（SEP-3415）：`list`（輕量 metadata）、`poll`（cursor + 可選 `to` 前綴過濾，回 `{cursor, hasMore, events:[{event:"message", cursor, message}]}` 並記 `relayed_at`）、`stream`（長連線 NDJSON，先送 `stream_ready` 再持續推 `message` 事件）、`subscribe` / `unsubscribe`（`hub_subscriptions` 保存 `to` + `cursor`）、`heartbeat` / `members`（輕量 Hub 成員名單：`hub_members` 存 node/machine/local_sessions/last_seen_at，5 分鐘 TTL）。
+  - `io.modelcontextprotocol/tasks`：`expects_reply` 的 ask 自動建 `task-<ask_id>`（`pending`）；具 `reply_to_id`/`ask_id` 的回覆送達時自動 `completed`，`result` 帶 `{message_id, from_name, text, hop_count, max_hops, received_at}`；提供 `tasks/get`、`tasks/update`、`tasks/list`（供後續 `cloudbots.claude-duet-mcp-tasks` 銜接）。
+- **HTTP Webhook Ingress Router（`POST /webhooks/<target>` 或 `/webhooks/ingress?to=<target>`）**：將外部 HTTP 訊息寫入同一 `room_send` 路徑（預設 `sensitivity_labels: ["external:webhook"]`）；若設定環境變數 `HAIL_HUB_WEBHOOK_TOKEN` 則須帶 `x-hail-token` 或 `Authorization: Bearer <token>`（不符回 401）；成功回 202 `{ok, message_id, cursor, hop_count, ...}`。另支援 `{kind:"ack", message_id}` 將 ack 轉入 `room_ack`。`GET /health` 回 `{ok, service:"hail-hub", protocol, messages, cursor, members, pending_tasks}`。
+- **選配 `cli2mcp` 薄型邊緣 MCP Server（`src/hub/cli2mcp.mjs`）**：同檨 MCP `2026-07-28` JSON-RPC 面（`POST /mcp`）但對內直接呼叫本機 `store.mjs`/`router.mjs`（不起額外 Daemon）：`room_send` → `dispatchMessage`（synthetic sender `cli2mcp:<from>`，`harness=remote`）、`room_fetch` → `getMessage`、`room_ack` → `markMessageRead({asAgentFetch:true})`（推進 `fetched_by_agent`）；`events/list|poll|stream|subscribe|unsubscribe` 以本地 `messages.rowid` 為 cursor（`c<rowid>`）。
+- **PoC-3 閉環（`test/cloud-relay-hub.test.mjs`）**：以測試用 `mcp2cli` HTTP shim（不改 `mcp` transport 契約）直連真實 `hail-hub` HTTP server，驗証：關機暫存（`queued_at_relay` + pending task）→ 開機 `events/poll` 補收（Pointer Envelope + `external:mcp:<hub>` DIFC taint）→ idle 目標唤醒（`accepted_by_transport`）→ `hail read` 後 `fetched_by_agent` → `room_ack`（Hub `room_acked`）→ `ask_id` 回覆唤醒原發詢問者、Hub 由 parent 遞增 `hop_count`（1→2）並自動完成 task → 達 `max_hops` 時 Hub 強制降級 `expects_reply=false`。
+
 ---
 
 ## 設計決策
@@ -289,12 +307,14 @@ sequenceDiagram
 8. **為何採用 Hybrid 運行模型（本機直連 SQLite WAL ＋ 遠端／WebUI 收斂為單一 Local Gateway）？**（2026-12-17 拍板）
    - **本機協作不依賴常駐 Daemon**：`hail reg`/`send`/`read`/`hook`/`peek` 維持透過 `store.mjs` 直連 `~/.hail/hail.db`（SQLite WAL），避免背景服務故障成為全場單點失效，也確保 Hook 零額外延遲；儲存不變量與授權邊界由 `store.mjs`/`router.mjs` 交易層把關。
    - **遠端連線與 WebUI 收斂為單一選配 Local Gateway**：避免多個視窗重複連線同一個 Cloud Hub 或互搶 `last_cursor`，同時集中持有記憶體內的 `startRelay().health()`、Webhook callback 入口與 WebUI Loopback HTTP/SSE 投影；Gateway 未啟動時本機互敲照常運作，啟動後依游標自動補齊離線跨網訊息。
+9. **為何雲端中繼郵局採 Route 3A（Node VPS `hail-hub`）而非 Route 3B（Cloudflare Workers + Durable Objects）？**（2026-12-17 22:39 使用者拍板）
+   - Route 3A 可與本機 `hail` 共用同一套 `node:sqlite` WAL 儲存語意、Loop Guard 單一實作與 `node --test` 驗証路徑，且純 Node.js 24 ESM 零重型依賴（不引入 `@modelcontextprotocol/sdk` 也能直接以 `node:http` 實作 MCP `2026-07-28` stateless JSON-RPC）；可常駐任一台 VPS／容器，不需綁定特定 Serverless 平臺。Route 3B 仍保留為未來邊緣部署選項，但本階段不實作。
 
 ---
 
 ## 實作現況與限制
 
-- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／`mcp`（`mcp2cli` 選配））、relay 重連與跨機 Loop Guard、`mcp` 游標續傳與 `room_ack`、跨機 `{ op: "peek" }`、跨宿主活性分離與 `hail peek`、無全域 Daemon `hail schedule` 排程回呼與 PTY／Pi 原生多步控制宏、`capabilities` 路由矩陣／`orca` Chat `hostWake()`／`jcode` Skill 與 Transcript 讀取、`agent-plugins.org` v1.0.0 `plugin.json`、出站 `webhook` Harness Adapter 與入站 HMAC callback 模組、以及 Router 安全治理（Room ACL／`writer`／DIFC／委託邊界）均已實作；`node --test test/*.test.mjs` 全數通過（107 tests）。
+- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／`mcp`（`mcp2cli` 選配））、relay 重連與跨機 Loop Guard、`mcp` 游標續傳與 `room_ack`、跨機 `{ op: "peek" }`、Always-on 雲端中繼郵局 `hail-hub`（Route 3A：MCP `2026-07-28` /mcp + `/webhooks` + `tasks`，`hail hub serve`）與選配 `cli2mcp` 邊緣 MCP Server（`hail cli2mcp serve`）、跨宿主活性分離與 `hail peek`、無全域 Daemon `hail schedule` 排程回呼與 PTY／Pi 原生多步控制宏、`capabilities` 路由矩陣／`orca` Chat `hostWake()`／`jcode` Skill 與 Transcript 讀取、`agent-plugins.org` v1.0.0 `plugin.json`、出站 `webhook` Harness Adapter 與入站 HMAC callback 模組、以及 Router 安全治理（Room ACL／`writer`／DIFC／委託邊界）均已實作；`node --test test/*.test.mjs` 全數通過（111 tests）。
 - **已驗證前提**：
   - `concord inbox watch --once` 配合 `ANTIGRAVITY_AGENTAPI_EXE` 清理可作為 Agy 喚醒器（2026-12-01 實測通過）。
   - Agy 會把 `ANTIGRAVITY_CONVERSATION_ID`（當前 conversation id）、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN` 注入 agent 執行指令的 shell 環境；此為 `agy.exe` 內嵌工具文件的明文說明（2026-12-06 以 binary 靜態檢視確認，同時其 `.cmd` shim 亦會設定該變數），故可作為穩定身分來源。
