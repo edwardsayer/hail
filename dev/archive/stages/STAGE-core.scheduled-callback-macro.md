@@ -3,7 +3,7 @@ schema_version: 2
 track: core
 tags: [hail, core, wave-2, schedule, callback, macro, daemonless]
 stage: scheduled-callback-macro
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-core
 branch: feat/core
 authorized_through: local_integration
@@ -17,19 +17,16 @@ depends_on:
 history:
   - "2026-12-17: 自 dev/backlog.md Wave 2 #5 與 scheduled-callback 提案轉換立案"
   - "2026-12-17: 依 16:49 使用者授權轉為 doing，於 D:\\GitDev\\hail-wt-core（feat/core）開始實作"
-wait_on: external
-wait_release_condition: external: hail-main 核配 master 合併時段後由本軌執行本地整合與 finalize 歸檔
-wait_summary: feat/core 已交付驗證通過（97/97），待 hail-main 核配序列化 master 合併時段
-wait_since: 2026-12-17
+  - "2026-12-17: 併入 master (b3a4401) 並通過全量測試 97/97，finalize 歸檔"
 ---
 # Stage: core.scheduled-callback-macro — 無全域 Daemon 排程回呼與 PTY 多步控制宏（`hail schedule`）
 
 ## 1. 現況摘要
 - 進度：完成 5；移交 0
-- 當前焦點：已交付、待核配整合（`feat/core` `82be77c` 已通過全量測試 97/97，待 `hail-main` 核配 `master` 序列化合併時段後執行本地整合與 finalize 歸檔）
-- 阻塞：無（等待外部核配主線合併時段）
-- 下一步：待 `hail-main` 核配 `master` 合併時段後執行 `--no-ff` 合入、finalize 歸檔，並接續 `core.adapter-hardening`
-- 最後更新：2026-12-17（R1）
+- 當前焦點：已完成並併入 master（b3a4401）
+- 阻塞：無
+- 下一步：歸檔完成，接續執行 core.adapter-hardening
+- 最後更新：2026-12-17（R2）
 
 ## 2. 目標與範圍
 在不將 `hail` 改寫為全域常駐 Daemon 的前提下，支援同 Session 定時自我回呼及跨對話 PTY 多步控制序列（如 `/new` → `/track-ingest`）：
@@ -37,7 +34,7 @@ wait_since: 2026-12-17
 2. **階段二（Workspace PTY 多步控制宏）**：支援 `--steps` / `--macro`，對 `herdr` / `orca` 透過 `readScreen()` 確認 `connected && writable && idle && no draft`，送出 `/new` 後輪詢就緒訊號再送下一步；於 `osc` / `acp-host` 建立時顯式拒絕。
 3. **階段三（Harness 原生控制接力）**：為 `pi` `hail-bridge.ts` 增加原生 `ctx.newSession()` 控制接力路徑。
 
-規格依據：[scheduled-callback-and-macro-proposal.md](../specs/proposals/scheduled-callback-and-macro-proposal.md)。
+規格依據：[scheduled-callback-and-macro-proposal.md](../../specs/proposals/scheduled-callback-and-macro-proposal.md)。
 
 ## 2.x 已交由主控自行決定的項目
 - Scoped Worker 鎖定／領取到期任務之 SQLite `BEGIN IMMEDIATE` 與 PID/birthTime 比對實作
@@ -75,5 +72,16 @@ wait_since: 2026-12-17
 - Spec：已同步（dev/adapters-status.md、dev/specs/hail.architecture.md、dev/origin-journey.md、src/skill.mjs、skills/hail/SKILL.md）
 - 續接：5 項工項與 DoD 驗證均已於 `D:\GitDev\hail-wt-core`（`feat/core` `82be77c`）完成，待 `hail-main` 核配獨佔 `master` 合併時段後執行本地整合與 finalize 歸檔，並接續 `core.adapter-hardening`。
 - 下一步：待 `hail-main` 核配 `master` 合併時段後合入並 finalize，接著執行 `core.adapter-hardening`
-<!-- track-next:1 -->
-<!-- track-exit:1 -->
+
+### R2（2026-12-17）：完成本地整合至 master（b3a4401）與 finalize 歸檔
+- 授權依據：2026-12-17 16:49 使用者指令「授權 hail-core 執行後續工項」（`authorized_through: local_integration`）及 `hail-main` 核配獨佔合併時段（`msg_1d069ae0f463`）
+- 做了什麼：依核配獨佔合併時段於 `D:\GitDev\hail`（`master`）執行 `git merge --no-ff feat/core`（`b3a4401`），通過主線全量測試 `97/97`，並執行本 stage 的 finalize 歸檔與 `TRACK-core.md` 同步。
+- 回合結果：done
+- 回合出口：complete
+- 證據：merge: repo=D:\GitDev\hail (branch=master) base=3929f90 head=b3a4401 (merge --no-ff feat/core eb13fa6)
+- 證據：command: node --test test/*.test.mjs (in D:\GitDev\hail) → PASS (97/97, 0 fail, 0 skipped)
+- Spec：已同步
+- 續接：已結案歸檔；下一順位啟動 `core.adapter-hardening`
+- 下一步：執行 `core.adapter-hardening`
+<!-- track-next:2 -->
+<!-- track-exit:2 -->
