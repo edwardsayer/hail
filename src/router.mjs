@@ -584,7 +584,7 @@ export async function dispatchMessage(
         UPDATE messages
         SET replied_at = ?, delivery_status = 'replied'
         WHERE message_id = ? AND replied_at IS NULL AND expects_reply = 1
-      `).run(Date.now(), atomicReplyToId);
+      `).run(callbackRateLimit?.now ?? Date.now(), atomicReplyToId);
       if (claimed.changes !== 1) {
         throw new HailError(`Ask ${atomicReplyToId} has already received a callback reply.`, {
           code: "ask_already_replied",

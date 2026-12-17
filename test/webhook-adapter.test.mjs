@@ -829,6 +829,15 @@ test("PoC-1: hail ask -> signed HTTP webhook POST -> signed callback -> local as
       assert.equal(exfilAttempt.filtered, true);
       assert.equal(exfilAttempt.reason, "ifc_flow_blocked");
 
+      const allowedReturnToSource = await dispatchMessage(store, registry, asker, {
+        to: "poc-bot",
+        text: "follow-up to the source Bot",
+        expectsReply: false,
+      });
+      assert.equal(allowedReturnToSource.delivery, "accepted_by_transport");
+      assert.equal(bot.requests.length, 2);
+      assert.equal(bot.requests[1].body.text, "follow-up to the source Bot");
+      assert.deepEqual(getSession(store.db, webhookSessionId("poc-bot")).sensitivity_labels, ["external:webhook:poc-bot"]);
     });
   } finally {
     if (callbackServer) await callbackServer.close().catch(() => {});
@@ -1155,6 +1164,122 @@ test("webhook callback rejects configured remote askers before bypassing local r
     assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'remote-parent-message'").get().count, 0);
     assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
     assert.equal(getMessage(store.db, "remote-parent-message").replied_at, null);
+
+    // connect-server sessions are remote even when the corresponding machine is not configured locally.
+    upsertSession(store.db, {
+      session_id: "unconfigured-host/remote-session",
+      name: "remote-agent",
+      harness: "remote",
+      cwd: "unconfigured-host",
+      pid: 0,
+      capabilities: ["remote"],
+      room: "global",
+      name_is_default: 1,
+    });
+    insertMessage(store.db, {
+      message_id: "unconfigured-parent-message",
+      ask_id: "unconfigured-parent-ask",
+      from_session: "unconfigured-host/remote-session",
+      from_name: "remote-agent",
+      to_session: webhookSessionId("remote-bot"),
+      to_name: "remote-bot",
+      text: "unconfigured remote ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+    const unconfiguredResponse = await postCallback(server.url, {
+      alias: "remote-bot",
+      secret: SECRET,
+      payload: { ask_id: "unconfigured-parent-ask", text: "unconfigured remote reply" },
+    });
+    assert.equal(unconfiguredResponse.status, 409);
+    assert.equal(unconfiguredResponse.json.code, "remote_asker_unsupported");
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
+    assert.equal(getMessage(store.db, "unconfigured-parent-message").replied_at, null);
+  } finally {
+    if (server) await server.close();
+    store.close();
+    cleanupDirs([home]);
+  }
+});
+
+test("filtered callback does not claim or rate-limit an unpersisted reply", async () => {
+  const home = makeTempDir("hail-webhook-callback-filtered-");
+  const store = openStore(home);
+  let server;
+  try {
+    const node = addWebhook({
+      alias: "room-bot",
+      endpointUrl: "http://127.0.0.1:9/hook",
+      room: "global",
+      auth: buildWebhookAuth({ hmacSecretEnv: SECRET_ENV }),
+      explicitHome: home,
+    });
+    registerWebhookNode(store, node.alias, node);
+    upsertSession(store.db, {
+      session_id: "room-asker",
+      name: "room-asker",
+      harness: "room-agent",
+      cwd: "test",
+      pid: 0,
+      capabilities: [],
+      room: "lab",
+      name_is_default: 1,
+    });
+    const registry = createHarnessRegistry([
+      {
+        id: "webhook",
+        capabilities: ["http-webhook", "queue-while-busy"],
+        detect: () => ({ matched: false }),
+        async deliver() { return { status: "accepted_by_transport" }; },
+      },
+      {
+        id: "room-agent",
+        capabilities: [],
+        detect: () => ({ matched: false }),
+        async deliver() { return { status: "woken" }; },
+      },
+    ]);
+    const parent = await dispatchMessage(store, registry, {
+      session_id: "room-asker",
+      name: "room-asker",
+      harness: "room-agent",
+      cwd: "test",
+      capabilities: [],
+      room: "lab",
+    }, {
+      to: "room-bot",
+      text: "ask from a private room",
+      expectsReply: true,
+      room: "global",
+      crossRoom: true,
+    });
+    assert.equal(parent.ok, true);
+    assert.equal(parent.delivery, "accepted_by_transport");
+    assert.equal(getMessage(store.db, parent.message_id).room, "global");
+
+    server = await startWebhookCallbackServer({
+      home,
+      store,
+      registry,
+      port: 0,
+      env: { ...process.env, [SECRET_ENV]: SECRET },
+    });
+    const response = await postCallback(server.url, {
+      alias: "room-bot",
+      secret: SECRET,
+      payload: { ask_id: parent.ask_id, text: "answer from external bot" },
+    });
+    assert.equal(response.status, 409);
+    assert.equal(response.json.ok, false);
+    assert.equal(response.json.code, "callback_filtered");
+    assert.equal(response.json.callback_persisted, false);
+    assert.equal(response.json.reason, "room_isolation_blocked");
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = ?").get(parent.message_id).count, 0);
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
+    assert.equal(getMessage(store.db, parent.message_id).replied_at, null);
   } finally {
     if (server) await server.close();
     store.close();

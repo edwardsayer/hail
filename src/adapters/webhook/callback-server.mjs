@@ -72,11 +72,16 @@ export async function ingestWebhookCallback({
     throw callbackError(`ask_id ${askRef} is not addressed to webhook node ${name}.`, "ask_target_mismatch");
   }
   const remoteAsker = parseRemoteTarget(parent.from_session);
-  if (remoteAsker && getMachine(remoteAsker.machine, store.homeDir)) {
-    throw callbackError(
-      "webhook callbacks for remote askers are not supported; callback replies must target a local Hail session.",
-      "remote_asker_unsupported"
-    );
+  if (remoteAsker) {
+    const askerSession = getSession(store.db, parent.from_session);
+    const isConfiguredRemote = Boolean(getMachine(remoteAsker.machine, store.homeDir));
+    const isRemoteSession = askerSession?.harness === "remote" || askerSession?.capabilities?.includes("remote");
+    if (isConfiguredRemote || isRemoteSession) {
+      throw callbackError(
+        "webhook callbacks for remote askers are not supported; callback replies must target a local Hail session.",
+        "remote_asker_unsupported"
+      );
+    }
   }
   if (!parent.expects_reply) {
     throw callbackError(`ask_id ${askRef} does not accept a reply.`, "ask_not_replyable");
@@ -141,6 +146,8 @@ export async function ingestWebhookCallback({
     max_hops: result.max_hops,
     expects_reply: result.expects_reply,
     loop_guard_capped: Boolean(result.loop_guard_capped),
+    filtered: Boolean(result.filtered),
+    reason: result.reason || null,
   };
 }
 
@@ -181,6 +188,7 @@ const ERROR_STATUS = {
   ask_not_replyable: 409,
   ask_already_replied: 409,
   remote_asker_unsupported: 409,
+  callback_filtered: 409,
   wake_rate_limited: 429,
 };
 
@@ -288,6 +296,15 @@ export function createWebhookCallbackHandler({
         wakeWindowMs,
         maxWakes,
       });
+      if (result.filtered || !result.message_id) {
+        return send(409, {
+          ok: false,
+          code: "callback_filtered",
+          callback_persisted: false,
+          reason: result.reason || "callback_not_persisted",
+          error: "callback reply was filtered by local policy and was not persisted",
+        });
+      }
       const { delivery_detail: _internalDeliveryDetail, ...publicResult } = result;
       return send(200, {
         ...publicResult,
