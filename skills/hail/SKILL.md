@@ -101,7 +101,7 @@ description: Cross-harness CLI walkie-talkie for multi-agent messaging and idle 
   `hail webhook serve [--port 8787 --host 127.0.0.1]` → `POST http://127.0.0.1:8787/hail/webhook/callback`
   Callbacks must carry a valid HMAC signature + timestamp within 5 minutes and the original `ask_id`;
   the reply is written as a pointer-envelope doorbell and wakes the original local asker.
-  Callbacks use a SQLite-backed sliding window capped at 5 per original local session per 60 seconds across Gateway restarts (excess replies receive HTTP 429); the callback claim and reply row commit atomically, so an ask accepts only one callback even across processes (duplicates receive HTTP 409). Once a reply is persisted, its rate slot remains consumed even if local wake delivery fails.
+  Callbacks use a SQLite-backed sliding window capped at 5 per original local session per 60 seconds across Gateway restarts (excess replies receive HTTP 429); the callback claim and reply row commit atomically, so a local ask accepts only one callback even across processes (duplicates receive HTTP 409). Callbacks for asks originating from configured remote machines receive HTTP 409. HTTP 200 with `callback_persisted: true` confirms the reply was stored; check `wake_ok` separately because local wake delivery can fail after persistence, and the sender should not retry that ask.
   `hop_count` is derived as parent+1 (never lowered) and capped by the parent's `max_hops`.
 
 ## Protocol Rules (Loop Guard)

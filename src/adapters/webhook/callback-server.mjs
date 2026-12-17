@@ -5,6 +5,7 @@ import { dispatchMessage } from "../../router.mjs";
 import { createHarnessRegistry } from "../harness/registry.mjs";
 import { createWorkspaceRegistry } from "../workspace/registry.mjs";
 import { webhookSessionId } from "../harness/webhook.mjs";
+import { getMachine, parseRemoteTarget } from "../../remote/machines.mjs";
 import { getWebhook, resolveWebhookAuth, WEBHOOK_CALLBACK_PATH } from "./config.mjs";
 import {
   DEFAULT_SIGNATURE_TOLERANCE_MS,
@@ -69,6 +70,13 @@ export async function ingestWebhookCallback({
   if (!parent) throw callbackError(`unknown ask_id: ${askRef}`, "unknown_ask");
   if (parent.to_session !== botSessionId && parent.to_name !== name) {
     throw callbackError(`ask_id ${askRef} is not addressed to webhook node ${name}.`, "ask_target_mismatch");
+  }
+  const remoteAsker = parseRemoteTarget(parent.from_session);
+  if (remoteAsker && getMachine(remoteAsker.machine, store.homeDir)) {
+    throw callbackError(
+      "webhook callbacks for remote askers are not supported; callback replies must target a local Hail session.",
+      "remote_asker_unsupported"
+    );
   }
   if (!parent.expects_reply) {
     throw callbackError(`ask_id ${askRef} does not accept a reply.`, "ask_not_replyable");
@@ -168,6 +176,7 @@ const ERROR_STATUS = {
   ask_target_mismatch: 403,
   ask_not_replyable: 409,
   ask_already_replied: 409,
+  remote_asker_unsupported: 409,
   wake_rate_limited: 429,
 };
 
@@ -275,7 +284,15 @@ export function createWebhookCallbackHandler({
         wakeWindowMs,
         maxWakes,
       });
-      return send(200, { ok: true, ...result });
+      const { delivery_detail: _internalDeliveryDetail, ...publicResult } = result;
+      return send(200, {
+        ...publicResult,
+        // HTTP 200 + ok=true means the authenticated callback was persisted; wake_ok reports
+        // the separate downstream local Harness delivery result.
+        ok: true,
+        callback_persisted: true,
+        wake_ok: result.ok !== false,
+      });
     } catch (error) {
       const code = error?.code || "callback_failed";
       const message = redactWebhookText(error?.message || "callback failed", []).slice(0, 240);

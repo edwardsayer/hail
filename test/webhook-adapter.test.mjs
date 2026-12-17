@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { openStore, getMessage, getSession, insertMessage, upsertSession, consumeWebhookCallbackSlot } from "../src/store.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
 import { dispatchMessage, drainInbox, readMessageById } from "../src/router.mjs";
+import { addMachine } from "../src/remote/machines.mjs";
 import {
   addWebhook,
   buildWebhookAuth,
@@ -1086,6 +1087,129 @@ test("callback endpoint rejects bad signature, stale timestamp, unknown ask and 
   } finally {
     if (callbackServer) await callbackServer.close().catch(() => {});
     if (bot) await bot.close().catch(() => {});
+    store.close();
+    cleanupDirs([home]);
+  }
+});
+
+test("webhook callback rejects configured remote askers before bypassing local rate limits", async () => {
+  const home = makeTempDir("hail-webhook-remote-asker-");
+  const store = openStore(home);
+  let server;
+  try {
+    const node = addWebhook({
+      alias: "remote-bot",
+      endpointUrl: "http://127.0.0.1:9/hook",
+      auth: buildWebhookAuth({ hmacSecretEnv: SECRET_ENV }),
+      explicitHome: home,
+    });
+    registerWebhookNode(store, node.alias, node);
+    addMachine({ name: "remote-host", relay: true, explicitHome: home });
+    insertMessage(store.db, {
+      message_id: "remote-parent-message",
+      ask_id: "remote-parent-ask",
+      from_session: "remote-host/remote-session",
+      from_name: "remote-host/remote-agent",
+      to_session: webhookSessionId("remote-bot"),
+      to_name: "remote-bot",
+      text: "remote ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+    server = await startWebhookCallbackServer({
+      home,
+      store,
+      registry: createHarnessRegistry(),
+      port: 0,
+      env: { ...process.env, [SECRET_ENV]: SECRET },
+    });
+
+    const response = await postCallback(server.url, {
+      alias: "remote-bot",
+      secret: SECRET,
+      payload: { ask_id: "remote-parent-ask", text: "remote reply" },
+    });
+    assert.equal(response.status, 409);
+    assert.equal(response.json.code, "remote_asker_unsupported");
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'remote-parent-message'").get().count, 0);
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
+    assert.equal(getMessage(store.db, "remote-parent-message").replied_at, null);
+  } finally {
+    if (server) await server.close();
+    store.close();
+    cleanupDirs([home]);
+  }
+});
+
+test("callback acknowledgement reports persisted reply separately from failed local wake", async () => {
+  const home = makeTempDir("hail-webhook-wake-failed-");
+  const store = openStore(home);
+  let server;
+  try {
+    const node = addWebhook({
+      alias: "wake-fail-bot",
+      endpointUrl: "http://127.0.0.1:9/hook",
+      auth: buildWebhookAuth({ hmacSecretEnv: SECRET_ENV }),
+      explicitHome: home,
+    });
+    registerWebhookNode(store, node.alias, node);
+    upsertSession(store.db, {
+      session_id: "wake-fail-asker",
+      name: "wake-fail-asker",
+      harness: "wake-fail-agent",
+      cwd: "test",
+      pid: 0,
+      capabilities: [],
+      name_is_default: 1,
+    });
+    insertMessage(store.db, {
+      message_id: "wake-fail-parent-message",
+      ask_id: "wake-fail-parent-ask",
+      from_session: "wake-fail-asker",
+      from_name: "wake-fail-asker",
+      to_session: webhookSessionId("wake-fail-bot"),
+      to_name: "wake-fail-bot",
+      text: "wake fail ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+    const failingAdapter = {
+      id: "wake-fail-agent",
+      capabilities: [],
+      detect: () => ({ matched: false }),
+      async deliver() {
+        return { status: "failed", detail: "private internal wake detail" };
+      },
+    };
+    server = await startWebhookCallbackServer({
+      home,
+      store,
+      registry: createHarnessRegistry([failingAdapter]),
+      port: 0,
+      env: { ...process.env, [SECRET_ENV]: SECRET },
+    });
+
+    const response = await postCallback(server.url, {
+      alias: "wake-fail-bot",
+      secret: SECRET,
+      payload: { ask_id: "wake-fail-parent-ask", text: "persisted reply" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.json.ok, true);
+    assert.equal(response.json.callback_persisted, true);
+    assert.equal(response.json.wake_ok, false);
+    assert.equal(response.json.delivery, "failed");
+    assert.equal(response.json.delivery_detail, undefined);
+    assert.equal(JSON.stringify(response.json).includes("private internal wake detail"), false);
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'wake-fail-parent-message'").get().count, 1);
+    assert.equal(store.db.prepare("SELECT hit_count FROM webhook_callback_limits WHERE target_session = 'wake-fail-asker'").get().hit_count, 1);
+    assert.ok(getMessage(store.db, "wake-fail-parent-message").replied_at);
+  } finally {
+    if (server) await server.close();
     store.close();
     cleanupDirs([home]);
   }

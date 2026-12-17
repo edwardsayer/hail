@@ -57,10 +57,10 @@ pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` �
   - 非 2xx／逾時／網路錯誤／缺設定或密鑰 env → `failed`（`hail msg <id>` 的 `receipt_detail` 保留 `[http_500]`、`[timeout]`、`[network_error]`、`[secret_missing]` 與 `retryable=true|false`；錯誤字串經 `redactWebhookText()` 遮罩密鑰與 URL query）。
 - **入站 callback**（可嵌入模組，對齊 Hybrid Local Gateway 決策 #8；`hail webhook serve` 只是它內建的 loopback 載體）：
   - `POST http://127.0.0.1:8787/hail/webhook/callback[/<alias>]`，別名取自 `x-hail-webhook` 標頭或路徑尾段；只接受 `auth.type=hmac` 節點（否則 `401 webhook_callback_requires_hmac_auth`）。
-  - 驗簽同出站契約 + 時間戳容忍窗（預設 5 分鐘，`401 invalid_signature`）；body 上限 256KB（`413 payload_too_large`）；缺／錯 `ask_id` → `404 unknown_ask`；`ask_id` 非發往該節點 → `403 ask_target_mismatch`。
+  - 驗簽同出站契約 + 時間戳容忍窗（預設 5 分鐘，`401 invalid_signature`）；body 上限 256KB（`413 payload_too_large`）；缺／錯 `ask_id` → `404 unknown_ask`；`ask_id` 非發往該節點 → `403 ask_target_mismatch`；若原始 asker 是已設定 machine 的 remote session，回 `409 remote_asker_unsupported`（此 stage callback 僅支援喚醒本機原發訊 session，避免繞過本機 rate cap 的 remote／relay 路徑）。
   - 入站一律以 **Pointer Envelope** 寫入本地 SQLite 並以 `dispatchMessage()` 喚醒原發訊本機 Agent（走原 Harness `deliver()`／workspace `hostWake()` 路徑）。
   - Loop Guard：`hop_count` 由 `parent.hop_count + 1` 推導，外部聲稱更低一律不採信（只取較大值）；`max_hops` 沿用 parent（外部不可放寬）；達 `max_hops` 時 Router 強制 `expects_reply=false` 並回報 `loop_guard_capped: true`。
-  - **Wake-rate cap**：同一原發訊 session 所有 webhook 節點合計預設最多 5 次 callback／任意連續 60 秒（SQLite 滑動視窗）；callback ask claim、rate slot 與 reply row 在同一 `BEGIN IMMEDIATE` 交易提交，跨 process／Gateway 重啟均原子生效。超限回 `429 wake_rate_limited` 並帶 `Retry-After`／`retry_after_ms`；同一 `ask_id` 重複回呼回 `409 ask_already_replied`，不會重複寫入訊息或喚醒。回覆已提交後，即使後續本機 Harness 喚醒失敗，rate slot 仍保留（fail-closed）；閒置超過視窗的限流 row 會在後續請求時清理。
+  - **Wake-rate cap**：同一原發訊 session 所有 webhook 節點合計預設最多 5 次 callback／任意連續 60 秒（SQLite 滑動視窗）；callback ask claim、rate slot 與 reply row 在同一 `BEGIN IMMEDIATE` 交易提交，跨 process／Gateway 重啟均原子生效。超限回 `429 wake_rate_limited` 並帶 `Retry-After`／`retry_after_ms`；同一 `ask_id` 重複回呼回 `409 ask_already_replied`，不會重複寫入訊息或喚醒。回覆已提交後，即使後續本機 Harness 喚醒失敗，rate slot 仍保留（fail-closed）；閒置超過視窗的限流 row 會在後續請求時清理。經驗簽並持久化的 callback 固定回 HTTP 200、`ok=true`、`callback_persisted=true`，另以 `wake_ok`／`delivery` 表示本機喚醒結果；`wake_ok=false` 不代表 callback 未落盤，外部 Bot 不應以同一 ask 重試。
 - **測試**：`test/webhook-adapter.test.mjs`（簽章、設定／CLI、HTTP 回應映射、secret 不洩漏、callback 驗簽／授權／Loop Guard／sliding-window wake-rate cap（含 window expiration、server/store restart）／跨 SQLite connection 原子 duplicate ask claim／PoC-1 模擬 Bot 完整回圈）。
 
 ## 2. Workspace adapters（宿主端）
