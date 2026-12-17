@@ -12,6 +12,7 @@ specs:
 history:
   - "2026-12-17: 依 track-plan 建立 core 軌並收斂 Wave 1～3 路線"
   - "2026-12-17: finalize 歸檔 core.peer-inspection-activity（merge d7613cf）"
+  - "2026-12-17: finalize 歸檔 core.security-difc-governance（merge 0e91035）"
 ---
 # Track: core — Hail 核心基礎設施、安全治理與本機 Adapter
 
@@ -30,10 +31,9 @@ history:
 <!-- 只列全部未歸檔及最近一次 finalize 歸檔批次；下一批歸檔替換上一批列，原件保留 archive。TRACK 不另加輪次記錄章節。 -->
 | stage | 說明 |
 |---|---|
-| `core.peer-inspection-activity` | （2026-12-17 已完成並歸檔，merge `d7613cf`）Wave 2：分離 `last_activity_at`/`status`、Workspace `readScreen()`、Transcript 尾讀與 `hail peek` |
 | `core.scheduled-callback-macro` | Wave 2：無全域 Daemon `schedules` Scoped Worker（`hail schedule`）與 PTY 多步控制宏 |
 | `core.t3-code-adapter` | Wave 3：T3 Code Workspace Adapter（`t3 thread` + 原子喚醒限流 + 固定 `WAKE_TEXT`） |
-| `core.security-difc-governance` | Wave 3：Room 隔離、`Writer` 角色、輕量 DIFC、委託邊界與 Trace 不變性測試 |
+| `core.security-difc-governance` | （2026-12-17 已完成並歸檔，merge `0e91035`）Wave 3：Room 隔離、`Writer` 角色、輕量 DIFC、委託邊界與 Trace 不變性測試 |
 | `core.adapter-hardening` | Adapter 已知缺口收斂（`capabilities` 路由、`asyncRewake` 實機驗證、插件標準打包評估） |
 
 ## 限制
@@ -43,7 +43,7 @@ history:
 
 ## 3. 跨 stage 注意事項
 - `trackman` 去 Orca 化所需的 `hail` 契約由 `core.wave1-baseline`（已完成）、`core.peer-inspection-activity` 與 `core.scheduled-callback-macro` 承接；`D:\GitDev\trackman` 端腳本改接不在本 repo 執行。
-- `core.wave1-baseline` 與 `core.peer-inspection-activity` 均已併入 `master` 並歸檔（全量測試基線 `node --test test/*.test.mjs` 74/74 通過）。
+- `core.wave1-baseline`、`core.peer-inspection-activity` 與 `core.security-difc-governance` 均已併入 `master` 並歸檔（全量測試基線 `node --test test/*.test.mjs` 87/87 通過）。
 
 ## 4. 規格與依據
 - [hail.architecture.md](../specs/hail.architecture.md) — 去中心化跨 Harness CLI 對講機系統架構與規格
