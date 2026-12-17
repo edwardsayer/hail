@@ -3,7 +3,7 @@ schema_version: 2
 track: remote
 tags: [hail, remote, mcp2cli, cursor, relay, peek]
 stage: mcp2cli-transport
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-remote
 branch: feat/remote
 authorized_through: local_integration
@@ -17,15 +17,16 @@ depends_on:
 history:
   - "2026-12-17: 自 dev/backlog.md Wave 4 #8 與 cloud-relay 提案 §4.2 階段二轉換立案"
   - "2026-12-17: 17:24 使用者核准啟動，轉 doing；前置依賴已併入 master 3929f90"
+  - "2026-12-17: 主線整合 merge ef1c130，finalize 結案歸檔"
 ---
 # Stage: remote.mcp2cli-transport — `mcp2cli` 傳輸整合、離線游標續傳與跨網回條
 
 ## 1. 現況摘要
 - 進度：完成 5；移交 0
-- 當前焦點：已交付、待整合（R1 完成 `mcp` transport、游標續傳、`room_ack`、Pointer+DIFC taint、跨機 `peek`；`91fd228` on `feat/remote`）
-- 阻塞：無（主線整合待 hail-main 核配序列化合併時段；本終端不直接寫 `D:\GitDev\hail`）
-- 下一步：向 hail-main 申請序列化 master 合併時段 → 合入後補整合證據並 finalize（status=done／歸檔／TRACK 更新／planning commit）
-- 最後更新：2026-12-17（R1）
+- 當前焦點：已完成並歸檔（R1 實作 → 主線整合 merge `ef1c130` → R2 finalize 結案）
+- 阻塞：無
+- 下一步：無（已結案歸檔）；本軌僅剩 `remote.cloud-relay-hub`（backlog、未獲授權，含雲端架構二選一決策點），不自動啟動
+- 最後更新：2026-12-17（R2）
 
 ## 2. 目標與範圍
 打通本機 `hail` 透過外部 `mcp2cli`（MCP `2026-07-28` + `SEP-3415`）與遠端 MCP Server 互通及離線補收：
@@ -72,6 +73,28 @@ history:
 - Spec：已同步（dev/specs/hail.architecture.md §3.6、dev/adapters-status.md §2.5、dev/origin-journey.md）
 - 續接：已交付、待整合：commit `91fd228` 在 `feat/remote`（已同步 master `3929f90`），待 hail-main 核配序列化合併時段後 `git merge --no-ff feat/remote`；finalize（status=done／歸檔／TRACK）尚未執行。
 - 下一步：發 status 向 hail-main 申請序列化 master 合併時段；合入後補整合證據並 finalize（status=done、歸檔至 dev/archive/stages/、TRACK-remote 更新、planning commit）。
+- 寫者：hail-remote（term_edbede70-1ce7-43dc-990a-82c1a2f84387）
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R2（2026-12-17）：主線整合完成與 finalize 結案歸檔
+- 授權依據：`remote.mcp2cli-transport`（authorized_through: local_integration，2026-12-17 17:24 使用者指令）；track-master 協調訊息 msg_c5879638b703 核配獨佔 master 合併時段（先同步 master e029ecf；於 D:\GitDev\hail 執行 git merge --no-ff feat/remote；勿觸碰未追蹤 MASTER-ledger.md 與 dev/archive/ledgers/）。
+- 做了什麼：
+  - 先於 `D:\GitDev\hail-wt-remote`（`feat/remote`）`git merge master`（`e029ecf`）同步 `core.scheduled-callback-macro` 與 `core.adapter-hardening`，手動解決 `dev/origin-journey.md`／`dev/specs/hail.architecture.md` 文件衝突（保留兩軌新增條目、測試數更新 107），merge commit `191a5ae`；`node --test test/*.test.mjs` → 107/107 PASS。
+  - 於 `D:\GitDev\hail`（master）`git merge --no-ff feat/remote` → merge commit `ef1c130`；`node --test test/*.test.mjs` → 107/107 PASS；未暫存／修改／提交未追蹤 `dev/planning/MASTER-ledger.md` 與 `dev/archive/ledgers/`。
+  - finalize：補記整合證據、`status: done`、搬移 stage 至 `dev/archive/stages/STAGE-remote.mcp2cli-transport.md`、更新 `dev/planning/TRACK-remote.md`（本次歸檔批次 mcp2cli-transport；僅留未歸檔 cloud-relay-hub；移除前一歸檔批次列）、path-scoped planning commit（SHA 見結案回報，不寫回檔案避免自我引用），並同步合入 master。
+- 回合結果：validation
+- 回合出口：complete
+- 證據：diff: repo=hail base=e029ecf merge=ef1c130（master；來源 feat/remote `191a5ae` = feat/remote `084b0d1` + master `e029ecf`）
+- 證據：diff: repo=hail base=ef1c130 head=planning_commit（feat/remote worktree：archive 搬移與 TRACK-remote.md；planning commit 同步合入 master）
+- 證據：command: cd D:\GitDev\hail-wt-remote && node --test test/*.test.mjs → PASS (107/107, 0 fail, 0 skipped)
+- 證據：command: cd D:\GitDev\hail && node --test test/*.test.mjs → PASS (107/107, 0 fail, 0 skipped)（master ef1c130 合入後）
+- 證據：command: python track_status.py --check --track remote --stage remote.mcp2cli-transport --phase pre-finalize → PASS
+- 證據：command: python track_status.py --check --track remote --phase final --all → PASS
+- 證據：document: dev/archive/stages/STAGE-remote.mcp2cli-transport.md
+- Spec：已同步（dev/specs/hail.architecture.md §3.6、dev/adapters-status.md §2.5、dev/origin-journey.md）——本次 finalize 未再改 spec
+- 續接：本 stage 已結案：merge commit `ef1c130` 合入 master（107/107 PASS）；規劃檔更新於 planning_commit（feat/remote → 同步合入 master）。無未完項。
+- 下一步：`track-status --next --track remote --json` → exit 4（本軌無 todo／doing，僅剩 backlog）：`remote.cloud-relay-hub` 仍為未授權 backlog（且含雲端架構二選一決策點 Node VPS vs Cloudflare DO），不自動啟動；本軌收工待機。
 - 寫者：hail-remote（term_edbede70-1ce7-43dc-990a-82c1a2f84387）
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
