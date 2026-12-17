@@ -20,6 +20,14 @@ gates:
 history:
   - "2026-12-17: 依使用者規劃立案 WebUI 跨網與 Cloudbots 監控擴充 stage"
   - "2026-12-17: 使用者續作授權啟動；worktree D:\GitDev\hail-wt-webui／feat/webui"
+wait_on: slot
+wait_kind: merge_slot
+wait_scope: stage
+wait_gate_id: merge_slot
+wait_release_condition: slot: hail-main 授予序列化 master 合併時段（feat/webui → master，webui.federated-topology-monitor）
+wait_summary: webui.federated-topology-monitor 可合併（四輪盲審 PASS 3ba1e78、webui 12/12、全量 123/123、drift_clean）；已透過 Orca msg_86f974973600 向 hail-main 申請序列化 master 合併時段
+wait_artifact: dev/tests/webui/federated-topology-monitor-R1/review.md
+wait_since: 2026-12-17
 ---
 # Stage: webui.federated-topology-monitor — 跨網聯邦拓蹼、Relay 游標與 Cloudbots 狀態監控
 
@@ -84,7 +92,7 @@ history:
 - 授權依據：同 R1（2026-12-17 22:39 使用者指令「cloudbots，webui -- 續作」）；限制同 R1。
 - 做了什麼：初審（rev `eb1fed3`，PASS-with-risk，1 P1＋4 P2）→ R2 修正（`33f24bc`）；二審（`33f24bc`，PASS-with-risk，No issues found；唯一保留為複審未獨立跑測試）→ 補跑測試第三審（PASS-with-risk，No issues found；唯一保留為工作樹有未追蹤 review-round2.md）→ 將 review-round2/3 文件 commit（`3ba1e78`，僅 docs 變更）→ 第四審（HEAD `3ba1e78`）**PASS**（No issues found；工作樹乾淨；三組驗證本輪獨立重跑通過）。報告版本：`review.md`（第四輪最終 PASS）、`review-round1.md`、`review-round2.md`、`review-round3.md`。R2 修正：SSE 差異指紋遞迴忽略 `age_ms`（不每 tick 重送 topology，新增測試）；`configured_count` 用 `listWebhooks().length`；`cloudbot:webhook.available` 需 adapter 且 `configured_count > 0`（空狀態誠實降級）；UI relay age null-safe、aliases 空顯示「—」、`room_ack` 標籤改「推導」、deployment relays 文案改「未連線」；spec §3.3／§3.8／§6.3／§8 同步。
 - 回合結果：validation
-- 回合出口：continue
+- 回合出口：external_blocker
 - 審查：PASS｜report: tests/webui/federated-topology-monitor-R1/review.md
 - 漂移清單：dev/tests/webui/federated-topology-monitor-R1/review-round2.md 漂移清單 1–10（federated 階段累積差異 5d154b2..3ba1e78，原型 approved_rev 65bc398b8f54）：Hub 降級文案／表頭「未連線」、cloudbot configured_count 顯示、hub/cloudbot drawer 新欄位、host 表頭與 drawer 的 hub/reachable/relay、hub 狀態標籤「未連線」、訊息八階時間軸與 room_ack_reached、時間軸 4×2 欄、拓蹼表格 hub age、deployment relays「未連線」、room_ack 標籤「推導」；全部屬 spec §3.3／§6.2／§6.3／§3.7／§3.8 授權差異
 - 核准證據：drift｜rev: 3ba1e78d305c37df460c5cc38f2ced57b2aa35b5｜ref: 第四輪盲審 PASS（review.md）確認 10 項漂移皆為 spec 授權差異、無未授權可見行為變更
@@ -92,7 +100,9 @@ history:
 - 證據：command: `node --test test/*.test.mjs` → PASS (123/123, 17 files)（第四輪 reviewer 獨立重跑）
 - 證據：command: `node dev/prototypes/webui-dashboard/selfcheck.mjs` → PASS (160/0, REV 65bc398b8f54)
 - 證據：report: dev/tests/webui/federated-topology-monitor-R1/review.md（gate-verdict PASS｜gate-reviewed-rev 3ba1e78d305c37df460c5cc38f2ced57b2aa35b5）
+- 證據：blocker: 待 hail-main 核配序列化 master 合併時段；已透過 Orca 訊息 msg_86f974973600 申請，等待回覆
 - 證據：diff: repo=hail-wt-webui branch=feat/webui base=5d154b2 head=3ba1e78 (src/webui/, test/webui.test.mjs, dev/specs/webui.dashboard.md, dev/tests/webui/federated-topology-monitor-R1/*, dev/planning/STAGE-webui.federated-topology-monitor.md)
 - Spec：已同步（specs/webui.dashboard.md — §3.3／§3.4／§3.5／§3.7／§3.8／§4.4／§6.2／§6.3／§8 A8/A10/A13）
 - 續接：dev/planning/STAGE-webui.federated-topology-monitor.md#5-輪次記錄；待 hail-main 核配 master 合併時段，合入 `D:\GitDev\hail`（master `5d154b2`，為 HEAD 祖先，無需再同步）→ 跑全量測試 → finalize 歸檔 → 回報 [track-finalize 完工] 並釋放時段
-- 下一步：透過 Orca 向 hail-main 申請序列化 master 合併時段（`msg`）；取得時段後 `git -C D:\GitDev\hail merge --no-ff feat/webui`、`node --test test/*.test.mjs`、stage done／歸檔／TRACK／path-scoped commit，再接續下一個 stage（若有授權）
+- 下一步：待 hail-main 回覆合併時段；取得後 `git -C D:\GitDev\hail merge --no-ff feat/webui` → `node --test test/*.test.mjs` → finalize（status=done／歸檔／TRACK／path-scoped commit）→ 回報 [track-finalize 完工] 並釋放時段
+- 解除條件：slot: hail-main 授予序列化 master 合併時段（feat/webui → master，webui.federated-topology-monitor）
