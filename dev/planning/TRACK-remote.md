@@ -11,6 +11,7 @@ history:
   - "2026-12-17: remote.transport-abstraction 完成並歸檔（merge e3f4a6e）"
   - "2026-12-17: remote.mcp2cli-transport 完成並歸檔（merge ef1c130）"
   - "2026-12-17: 拍板 Route 3A Node VPS hail-hub；cloud-relay-hub 實作與 PoC-3（已交付、待整合）"
+  - "2026-12-17: remote.cloud-relay-hub 完成並歸檔（merge fc339d7）"
 ---
 # Track: remote — Hail 跨機傳輸抽象、跨網聯邦與雲端中繼郵局（MCP Hub）
 
@@ -29,8 +30,7 @@ history:
 <!-- 只列全部未歸檔及最近一次 finalize 歸檔批次；下一批歸檔替換上一批列，原件保留 archive。TRACK 不另加輪次記錄章節。 -->
 | stage | 說明 |
 |---|---|
-| `remote.mcp2cli-transport` | （2026-12-17 已完成並歸檔）`mcp2cli` Transport 整合（`events poll --cursor` / `events stream`、`room_send`／`room_ack`、重連與游標續傳、入站 Pointer／DIFC taint、跨機 `peek`） |
-| `remote.cloud-relay-hub` | Always-on 雲端中繼郵局（MCP `2026-07-28` + `Events` SEP-3415 + `Tasks` + `cli2mcp`） |
+| `remote.cloud-relay-hub` | （2026-12-17 已完成並歸檔）Always-on 雲端中繼郵局（Route 3A Node VPS `hail-hub`：MCP `2026-07-28` + `Events` SEP-3415 + `Tasks` + Webhook Ingress + `cli2mcp`） |
 
 ## 限制
 - 本機 Agent 側嚴禁改走 `.mcp.json` 常駐連線；`mcp2cli` 必須作為選配的外部 CLI Transport，未安裝時不得影響本機 SQLite 與 `ssh`/`via` 功能。
