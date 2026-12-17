@@ -1,0 +1,90 @@
+# hail Adapter 支援狀態
+
+> 最後更新：2026-12-15（**依程式碼逐檔核對**，非依文件推測）
+> 對應版本：`package.json` 0.1.0
+> 重新驗證：`node --test test/*.test.mjs`、`node bin/hail.mjs adapters list`、`node bin/hail.mjs workspaces list`
+
+本文件是「現在到底支援到哪」的單一入口。架構與設計理由見 `dev/specs/hail.architecture.md`；本文件只描述**實作現況與缺口**。
+
+---
+
+## 1. Harness adapters（Agent 端）
+
+### 1.1 身分與存在感
+
+| adapter | 偵測 marker | session id 來源鏈（前 3 順位） | host PID 來源 | capabilities | presence 由誰維持 |
+|---|---|---|---|---|---|
+| `pi` | `PI_SESSION_ID` / `PI_SESSION_FILE` / `PI_CODING_AGENT_DIR` / `PI_CODING_AGENT=true` | `--session` > `HAIL_SESSION_ID` > `PI_SESSION_ID` | bridge 公布 `~/.hail/hosts/<sid>.json` → 否則祖先掃描 `pi(.exe)`/`pi-bolt(.exe)` | watch, idle-wake, steer | bridge extension 每 ~250ms `watch --once` |
+| `claude-code` | `CLAUDE_CODE_SESSION_ID` / `CLAUDE_PID` / `CLAUDE_CODE_ENTRYPOINT` / `CLAUDECODE` | `--session` > `HAIL_SESSION_ID` > `CLAUDE_CODE_SESSION_ID` | `CLAUDE_PID`（hook 注入） | hook-drain, idle-wake, watch | `SessionStart` hook |
+| `codex` | `CODEX_THREAD_ID` / `CODEX_SESSION_ID` / `CODEX_SANDBOX` | `--session` > `HAIL_SESSION_ID` > `CODEX_THREAD_ID` | 祖先掃描 `codex*(.exe)`（掃不到 → pid 0，靠 staleness） | hook-drain, watch, idle-wake, queue-while-busy | `SessionStart` hook |
+| `jcode` | `JCODE_SESSION_ID` / `JCODE_SESSION` / `JCODE_SOCKET` | `--session` > `HAIL_SESSION_ID` > `JCODE_SESSION` > `JCODE_SESSION_ID` | 祖先掃描 `jcode(.exe/.cmd)` | watch, idle-wake, steer | agent 自行跑 `hail watch` |
+| `antigravity` | `ANTIGRAVITY_AGENTAPI_EXE`（且無其他 harness marker） | `--session` > `HAIL_SESSION_ID` > `ANTIGRAVITY_CONVERSATION_ID` | `host-file:antigravity`（`hail reg` 寫入）→ 否則祖先掃描 `agy(.exe)`/`antigravity*(.exe)` | agentapi-push, hook-drain, idle-wake, queue-while-busy, watch | `SessionStart` hook 自動註冊 + `hail reg` 寫入 `~/.hail/hosts/<sid>.json` 升級直投 |
+
+五者共同的後段鏈：`ORCA_AGENT_SESSION_ID` > `ORCA_TAB_ID` > `ORCA_TERMINAL_HANDLE` > `HC_TERMINAL_ID` > `pid:<pid source>`。
+pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` 不可信，改靠 90 秒心跳 TTL 判存活）。
+
+### 1.2 喚醒與安裝
+
+| adapter | `deliver()` 回傳 | 實際喚醒手段 | install 產物 | uninstall | 狀態 |
+|---|---|---|---|---|---|
+| `pi` | `woken` | watch 取回訊息 → `pi.sendMessage{triggerTurn}`，**真插話** | `~/.pi/agent/extensions/hail-bridge.ts` | 刪 extension | ✅ 可用（新 bridge 需重啟 pi 才生效） |
+| `claude-code` | `woken`（有活躍 `rewake` waiter，不提前標已讀）/ `queued` | `Stop` hook 雙軌：同步 `hail hook Stop` 補收 ＋ 背景 `hail rewake`（`asyncRewake: true`）於 idle 時以 exit code 2 喚醒，並以 `~/.hail/rewake/<hash>.waiter` owner-token 防競態取代；無 waiter 時退回 `PostToolUse`/`Stop` 或 workspace `hostWake` | `~/.claude/skills/hail/SKILL.md` + `settings.json` hooks（SessionStart/PostToolUse/Stop[hook+rewake]/SessionEnd） | 刪 skill + hooks | ✅ 可用（`asyncRewake` 已實作與測試；實際 Claude Code CLI 端到端喚醒待實機驗證） |
+| `codex` | `queued`（`inline` 模式 CLI 接受）或 `accepted_by_transport`（`pointer` 模式 CLI 接受，留待 `hail read` / hook 推進為 `fetched_by_agent`） | Codex CLI `queue --thread`；投遞中以 `dispatching` 暫時隱藏 Hail 副本，`inline` 接受後標為已讀、`pointer` 接受後記為 `accepted_by_transport`；CLI 錯誤時釋回 hook / workspace fallback | `~/.codex/hooks.json`（SessionStart/UserPromptSubmit/PostToolUse/Stop/SessionEnd） | 刪 hooks | ⚠️ idle、active-turn queue、server 停止後延遲處理 PoC 通過（Codex CLI 0.174.0）；queue/hook race、失敗 fallback 與 pointer 分層回條已有自動驗收，詳見 [backlog](backlog.md) |
+| `jcode` | `woken`（成功）/ `queued`（拿不到 jcode session key） | `jcode transcript -S <sid> --mode send`，**真插話** | 無（`hail install jcode` → no-op） | 無 | ⚠️ 可用但無自動掛載，需人工維持 watch |
+| `antigravity` | `woken`（`inline` 成功並 `consumeInbox`）/ `accepted_by_transport`（`pointer` 成功，留待 `hail read` / hook 推進為 `fetched_by_agent`）/ `queued`（無 endpoint 或失敗） | `agy.exe agentapi send-message --title=… <sid> <envelope>`（免 background job 即時喚醒）；`PreInvocation`/`Stop` hook 保底補收 | `~/.agents/skills/hail/SKILL.md` + `~/.gemini/config/hooks.json`（`hail`: SessionStart/PreInvocation/Stop） | 刪 skill + hooks | ✅ 可用（已實測完全 `idle` 外部喚醒與 hook 環境） |
+
+## 2. Workspace adapters（宿主端）
+
+| adapter | 偵測 | 別名（tab name）來源 | 未讀 / 標題 | `hostWake()` | `supportsDraftWait` |
+|---|---|---|---|---|---|
+| `herdr` | `HC_TERMINAL_ID` / `HERDR_ENV` | `hc get <id>` → `labels.where` 取 `"<space> / <tab>"` 的 tab 段（2s timeout） | `hc label <id> hail_title=… hail_unread=…` | ✅ `hc send [--if idle] <target> <envelope>` | true |
+| `orca` | `ORCA_TAB_ID` / `ORCA_PANE_KEY` / `ORCA_TERMINAL_HANDLE` / `ORCA_AGENT_SESSION_ID` | `ORCA_TAB_NAME` → 原生 `orca` CLI（`terminal list --include-visual-layouts` 取 `visualLayouts` tab title，或 `agent list` 取 chat `title`） | OSC title | ❌ 未實作 | false |
+| `acp-host` | `HAIL_HOST_MODE=acp\|sdk` / `ACP_SESSION_ID` | `HAIL_TAB_NAME` | 宿主自行處理 | ⚠️ 由 `startHostWatcher()` 在 host 進程輪詢＋注入 | false |
+| `osc` | `TERM_PROGRAM` / `WT_SESSION` / stdout isTTY | — | OSC title | ❌ 未實作 | false |
+
+> AGENTS.md 提到的 **T3 Code** 目前**沒有**對應 adapter（`workspaces list` 只有上表四個）。
+
+## 3. 實際喚醒結果（harness × workspace）
+
+`dispatchMessage()` 的順序是：先 `registry.deliver()`（harness），**只有回傳非 `woken`** 才往 `workspace.hostWake()` 退。
+
+| 目標 | 在 herdr 內呼叫 `hail send` | 實際結果 |
+|---|---|---|
+| `pi` | harness 回 `woken` | ✅ 立即（bridge 插話） |
+| `claude-code` | 有活躍 `rewake` waiter 回 `woken`；否則 `queued` → herdr `hc send` | ✅ 立即（`asyncRewake` 喚醒或退回 `hc send`）；`PostToolUse` / `Stop` hook 補收 |
+  | `codex` | 同上；queue 接受時由 Codex 稍後處理，不一定立即開 turn | ✅ queue 接受會抑制 workspace 重送；CLI 錯誤才 fallback |
+| `jcode` | harness 回 `woken` 或 `queued` | ✅ 有 `JCODE_SESSION` / `JCODE_SESSION_ID` 時直投 TUI；否則退 `hc send` |
+| `antigravity` | `agentapi` 成功回 `woken`（並消耗 inbox）；失敗退 `queued` → herdr `hc send` | ✅ 立即（優先直投 `agentapi`，不需背景 `hail watch`；失敗才退 `hc send`） |
+
+在 orca / osc / 無 workspace 的環境，`pi`、`jcode`、`antigravity` 及具備活躍 `asyncRewake` waiter 的 `claude-code` 具備推送喚醒能力。
+
+## 4. 已知缺口（依影響排序）
+
+1. **orca / osc 沒有 `hostWake`**：這兩個宿主在 harness 本身無推送能力時，只能靠目標自己輪詢或 hook（`claude-code` 在 `Stop` 後已可由 `asyncRewake` 補位；首次開啟尚未經 `Stop` 前仍待 hook/手動 `watch`）。
+2. **Claude Code `asyncRewake` 尚待真實 Claude Code CLI 實機端到端複驗**（單元／CLI 流程與 `SessionEnd` 取代已有自動測試）；Codex queue 已驗證 idle、busy turn 後續處理及無 server 時保留訊息，queue/hook race 與錯誤 fallback 有自動測試；CLI 接受仍不保證模型已處理訊息。
+3. **`capabilities` 僅部分被路由消費**：目前只有 `queue-while-busy` 會影響 `dispatchMessage()`，其餘能力標籤尚未參與路徑選擇。
+4. **`formatEnvelope()` 已強制要求持久化 `message_id`**：`hail` 本體發出的所有 `inline` 與 `pointer` envelope 皆具完整 DB 來源；唯外部宿主若繞過 `hail` 自行注入純文字，仍不在本機 DB 對帳範圍內。
+5. **`jcode` 沒有 install bridge**：presence 依賴 agent 自願維持 `hail watch`；`antigravity` 已由 `SessionStart` hook 自動註冊、由 `PreInvocation`/`Stop` hook 保底補收，但因 hook 子行程拿不到 `ANTIGRAVITY_LS_ADDRESS`/`ANTIGRAVITY_CSRF_TOKEN`，仍需跑一次 `hail reg` 升級為 `agentapi` 即時直投。
+6. **遠端（`machine` / `connect`）只有訊息透傳**，不交換 presence；`who` 看不到遠端 session。
+7. **pi bridge 換版需重啟 pi 才生效**；bridge 內嵌的 node 路徑已改為 fnm `aliases/default`（避免 `fnm_multishells/*` 被清理後失效）。
+
+## 5. 身分 / 別名 / 存活規則（速查）
+
+- `hail reg` 是冪等原子操作：一次解析 id + host pid + workspace，並輸出自驗行
+  `Registered <name> (<sid>) [harness] status=idle pid=<n>:<alive|ttl-only> id_src=… pid_src=… ws=… unread=…`。
+- 舊版 bridge 留下的 `<harness>-<pid>` row，會在第一次穩定 `reg` 時被**收編**（改寫 PK + messages 參照，保留別名與未讀）。
+- `name`：預設別名（workspace tab 名，否則 `<folder>-<pid>`）會跟隨 tab 改名更新；`--name` / `HAIL_AGENT_NAME` 會釘住不被覆蓋；`hail reg --reset-name` 交還預設別名。`--force` 只在疑難排解使用（會刪 row）。
+- 存活判定：pid 來自 `--pid` / `host-file` / `ancestor` 才做即時存活檢查；`self` 或無來源時改用 `last_seen_at` 90 秒 TTL；`harness=remote` 或 `pid<=0` 不做檢查。
+
+## 6. 環境限制（驗證時務必注意）
+
+- **agy 已實測端到端直投（2026-12-08）**：`ANTIGRAVITY_CONVERSATION_ID`、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN`、`ANTIGRAVITY_AGENTAPI_EXE` 均已在執行期驗證；外部行程僅需 `LS_ADDRESS` + `CSRF_TOKEN` 即可透過 `agy.exe agentapi send-message` 在完全 `idle` 狀態即時喚醒目標對話。
+- **orca chat** 沒有 terminal handle，身分用 `ORCA_AGENT_SESSION_ID`、名稱需 `orca chat rename`；`ORCA_TERMINAL_HANDLE` 在 Orca 重開後可能是舊值。
+- **herdr** 需 `hc` 可用（`labels.where` 單次查詢約 0.1 秒）；合成 env（測試）不會 spawn `hc`。
+- Windows 上祖先程序掃描需啟動 powershell（`Get-CimInstance` 約 0.8 秒），因此有 host-file 提示與 tmpdir 快取（命中 10 分鐘 / 未命中 60 秒）兩層節流。
+
+## 7. 維護規則
+
+- 本文件以**程式碼**為準；表格每一列都要能對回 `src/adapters/harness/*.mjs` 或 `src/adapters/workspace/*.mjs`。
+- 改動 adapter 行為時同步更新對應列，並執行 `node --test test/*.test.mjs`。
+- 目前測試涵蓋：身分鏈（pi / orca / pid fallback / jcode / agy）、host-file 提示、別名語意、TTL 存活、legacy 收編、`reg` 冪等、SQLite WAL 併發開庫與 migration、Claude Code `asyncRewake` 與 owner-token 取代。

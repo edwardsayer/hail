@@ -5,6 +5,7 @@ superseded_by: []
 history:
   - "2026-12-01: 建立產品規格與系統架構草案（含架構圖與循序圖）"
   - "2026-12-02: 補充原生 SDK / ACP UI 宿主場景（Host Control Plane、Session Token、Host-side Watcher）"
+  - "2026-12-05: 回填實作現況：reg/unreg/--force、hook bridge、install/uninstall、workspace tab 名稱偵測與別名規則"
 ---
 # hail.architecture — 去中心化跨 Harness CLI 對講機系統架構與規格
 
@@ -90,11 +91,11 @@ flowchart TB
 | 元件 | 職責 | 關鍵設計約束 |
 |---|---|---|
 | **User-level Skill** | 安裝於 `~/.agents/skills/` 等全域目錄，規範 Agent 何時報到、發訊、回覆與防迴圈。 | 零專案污染；CLI 內建 `--skill` 輸出最新精簡手冊。 |
-| **CLI Core** | 提供 `register`、`who`、`send`、`ask`、`reply`、`drain`、`watch`、`tail`、`machine`、`connect`。 | 純 CLI、啟動快速、無 Telemetry、Windows 原生優先。 |
-| **SQLite WAL Store** | 儲存 `sessions`、`messages`、`rooms`、`outbox_remote`。 | 使用 Node.js 24 內建 `node:sqlite`，避開原生編譯與 `fsyncSync EPERM`。 |
+| **CLI Core** | 提供 `reg`／`unreg`（`register`／`unregister` 相容長名）、`who`、`send`、`ask`、`reply`、`drain`、`watch`、`tail`、`hook`、`install`／`uninstall`、`machine`、`connect`。 | 純 CLI、啟動快速、無 Telemetry、Windows 原生優先；`reg --force` 先刪除當前 session row 再重建預設別名。 |
+| **SQLite WAL Store** | 儲存 `sessions`、`messages`。 | 使用 Node.js 24 內建 `node:sqlite`，避開原生編譯與 `fsyncSync EPERM`。 |
 | **Router & Loop Guard** | 管理房間/標籤路由、Busy 排隊、`askId` 配對與 `hop_count` 斷路器。 | `expects_reply: false` 或達 `max_hops` 禁止自動回覆。 |
-| **Harness Adapter Registry** | 可插拔之 Agent 適配層，宣告 `capabilities`（`watch`, `hook-drain`, `steer`, `idle-wake`）。 | 身分優先序：**`HAIL_SESSION_ID`（宿主注入） > PID Tree**，同時避免同程序多 SDK Session 撞車與祖先環境變數滲透。 |
-| **Workspace Adapter Registry** | 可插拔之宿主控制面（Host Control Plane），同步 Tab/卡片名稱、未讀狀態與宿主層喚醒。 | Terminal 宿主支援 `PTY send` + `draft_wait`（選配）；SDK/ACP 宿主無 PTY，`draft_wait` 降為選配，改由外層 Host 驅動 `session/prompt` 或 SDK `send()`。 |
+| **Harness Adapter Registry** | 可插拔之 Agent 適配層，宣告 `capabilities`（`watch`, `hook-drain`, `steer`, `idle-wake`, `monitor-command`）。 | 身分為**單一原子解析**：一次呼叫同時得出 session id、host PID 與各自來源（`id_source`／`pid_source`）。id 優先序：`flag:--session` > `env:HAIL_SESSION_ID` > harness 自身 token（`env:PI_SESSION_ID`／`env:JCODE_SESSION_ID`／`env:JCODE_SESSION`／`env:ANTIGRAVITY_CONVERSATION_ID`） > 容器 id（`env:ORCA_AGENT_SESSION_ID` > `env:ORCA_TAB_ID` > `env:ORCA_TERMINAL_HANDLE` > `env:HC_TERMINAL_ID`） > `pid:<pid source>`；pid 優先序：`flag:--pid` > `host-file:<harness>`（bridge 公布真實 PID） > `ancestor:<exe>`（程序樹掃描，有快取） > `self`（僅靠 90 秒心跳 TTL）。同時避免同程序多 SDK Session 撞車與祖先環境變數滲透；別名不重複 harness 名稱。 |
+| **Workspace Adapter Registry** | 可插拔之宿主控制面（Host Control Plane），同步 Tab/卡片名稱、未讀狀態與宿主層喚醒。 | Terminal 宿主支援 `PTY send` + `draft_wait`（選配）；SDK/ACP 宿主無 PTY，`draft_wait` 降為選配，改由外層 Host 驅動 `session/prompt` 或 SDK `send()`。Herdr tab 名稱由 `hc get <id>` 的 `labels.where`（`<space> / <tab>`）解析，Orca 直接呼叫原生 `orca` CLI（`terminal list --include-visual-layouts` / `agent list`）取得；`HERDR_TAB_NAME` / `ORCA_TAB_NAME` 可覆寫。`install`／`uninstall` 目前為 no-op 契約（使用宿主既有 env/CLI）。 |
 | **Remote Machine & Connect Bridge** | 管理 `~/.config/hail/machines.toml`，透過 `--via` / SSH 連接遠端 `hail connect`。 | 零開放 Port、無需遠端認證服務、可穿透 NAT 雙向通訊。 |
 
 ---
@@ -152,17 +153,18 @@ sequenceDiagram
     participant DB as "SQLite WAL"
 
     Ag->>HA: "SessionStart / 註冊報到"
-    HA->>HA: "依 PID Tree + Session Token 判定真實 Harness"
+    HA->>HA: "依 Harness Session Token / PID Tree 判定真實 Harness"
     HA->>WA: "detectWorkspace()"
-    WA->>WS: "讀取容器標識 (HC_TERMINAL_ID / ORCA_TAB_ID / Title)"
-    WS-->>WA: "回傳 {workspace: orca, tabName: auth-api}"
-    WA-->>HA: "建議預設別名: claude@auth-api"
-    HA->>DB: "註冊 session (name=claude@auth-api, status=idle)"
-    WA->>WS: "syncTabTitle(claude@auth-api [idle])"
+    WA->>WS: "讀取容器標識 (HC_TERMINAL_ID / ORCA_TAB_ID)"
+    WA->>WS: "hc get <id> → labels.where；或 orca terminal/agent list"
+    WS-->>WA: "回傳 {workspace: herdr, tabName: hail-herdr-c}"
+    WA-->>HA: "建議預設別名: hail-herdr-c（不重複 harness 名稱）"
+    HA->>DB: "註冊 session (name=hail-herdr-c, harness=claude-code, status=idle)"
+    WA->>WS: "syncTabTitle(hail-herdr-c [idle])"
 
     Note over DB,WS: "當收到新訊息未讀數 = 2"
     DB->>WA: "onUnreadChange(count=2)"
-    WA->>WS: "更新標籤徽章: [2] claude@auth-api"
+    WA->>WS: "更新標籤徽章: [2] hail-herdr-c"
 ```
 
 #### 3.3 遠端主機跨機傳訊與 NAT 穿透（借鑑 `hc machine` & `connect`）
@@ -218,6 +220,37 @@ sequenceDiagram
     Ag->>DB: "執行工具並透過 HAIL_SESSION_ID=sess-99 呼叫 hail reply"
 ```
 
+#### 3.5 Harness Hook Bridge（install 寫入 hooks，事件觸發 drain）
+
+`hail install claude|codex` 會以 merge（保留既有設定與備份）方式寫入 harness 的 hooks 設定，事件命令為 `hail hook <Event> --harness <id>`：
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant H as "Harness (Claude Code / Codex)"
+    participant CLI as "hail hook <Event>"
+    participant DB as "SQLite WAL"
+    participant Peer as "其他 Agent"
+
+    Peer->>DB: "hail send <alias> ..."
+    H->>CLI: "SessionStart / PostToolUse / Stop / SessionEnd（stdin 帶 session_id）"
+    CLI->>DB: "以 payload session_id 解析 identity"
+    alt SessionStart
+        CLI->>DB: "reg：登記 presence（idle；非互動／Temp 目錄跳過）"
+    end
+    CLI->>DB: "drain（mark-read）取未讀訊息"
+    CLI-->>H: "hookSpecificOutput.additionalContext；Stop 用 decision=block / reason（所有 harness）"
+    alt SessionEnd
+        CLI->>DB: "unreg：status=offline（保留 row，供歷史與別名重用）"
+    end
+```
+
+- Hook 的 `session_id` 一律從 stdin payload 讀取（**所有** harness，不只 Codex），避免短命的 hook 程序各自產生 PID 身分。
+- 非 hook 路徑（agent 直接跑 `hail reg`）也必須收斂到同一身分：pi 使用 `PI_SESSION_ID`（或 orca/herdr 容器 id），因此 `reg` 可重複執行而不新增 presence row；舊版 bridge 留下的 `<harness>-<pid>` row 會在第一次穩定 `reg` 時改寫 PK（含 messages 參照）。
+- 安裝前會偵測同一 event 是否已有 hail hook：新版命令已存在且無舊版 snippet 時不重寫、不產生備份；否則移除舊版 `hail register…` / `hail drain…` 再寫入新版，避免兩套 hook 同時 drain（舊版會先把訊息標成已讀）。
+- `uninstall` 會移除所有 hail 管理的 hook group，並保留使用者／其他工具的 hooks。
+- `Stop` 事件一律以 `{"decision":"block","reason":...}` 交付未讀訊息（`hookSpecificOutput.additionalContext` 在 Stop 不被採用）；payload 帶 `stop_hook_active=true` 時不重複注入，避免 Stop hook 遞迴。
+
 ---
 
 ## 設計決策
@@ -230,16 +263,28 @@ sequenceDiagram
    - 免除 Windows 原生 addon 編譯（`better-sqlite3`）與 `fsyncSync EPERM` 風險；跨機複用 SSH / `--via` 可零開放 Port 穿透 NAT。
 4. **為何同時支援 Terminal-hosted 與 UI/SDK/ACP-hosted 兩類宿主？**
    - SDK/ACP 宿主沒有 PTY、不吃 OSC 控制碼、同程序多 Session 共用 PID，且常禁止回合結束後殘留背景子進程。將身分優先序改為 `HAIL_SESSION_ID > PID Tree`、將 `draft_wait` 降為選配、並把 `watch` 迴圈轉由外層 Host 持有後，同一套 SQLite WAL 與 Router 即可無縫涵蓋兩類架構。
+5. **為何 `unreg` 只將 session 標記為 offline，而不刪除？**
+   - session row 同時承載顯示別名、未讀指標與歷史關聯。離線 row 讓 `hail send <別名>` 仍能解析到具體目標並排隊，hook／SessionEnd 重複觸發也保持冪等；PID 存活檢查本身就會自動把死掉的程序標為 offline，不需要硬刪。`reg --force` 是唯一會刪除 session row 的路徑（保留給疑難排解）。
+6. **為何顯示別名不含 harness 名稱？**
+   - harness 已是獨立欄位（`who`、路由與 deliver 都使用它），別名只需要人類可辨識的位置資訊：workspace tab 名，否則 `<folder>-<pid>`。`name_is_default` 會持久化：預設別名隨 tab 改名自動跟隨，`--name`／`HAIL_AGENT_NAME` 指定的名稱黏住不被覆蓋，`reg --reset-name` 可交還預設別名（不必刪 row）。同一 tab 若有多個程序共用別名，`getSession` 依 `last_seen_at` 取最新者；需要精確路由時改用 `session_id`。
 
 ---
 
 ## 實作現況與限制
 
-- **目前狀態**：僅完成規格與架構設計（`draft`），尚未開始實作產品程式碼。
+- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall 與 remote connect 均已實作；`node --test test/*.test.mjs` 全數通過（24 tests）。
 - **已驗證前提**：
   - `concord inbox watch --once` 配合 `ANTIGRAVITY_AGENTAPI_EXE` 清理可作為 Agy 喚醒器（2026-12-01 實測通過）。
+  - Agy 會把 `ANTIGRAVITY_CONVERSATION_ID`（當前 conversation id）、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN` 注入 agent 執行指令的 shell 環境；此為 `agy.exe` 內嵌工具文件的明文說明（2026-12-06 以 binary 靜態檢視確認，同時其 `.cmd` shim 亦會設定該變數），故可作為穩定身分來源。
   - `jcode transcript -S <SESSION> --mode send` 與 `jcode debug` 可注入活躍 `jcode` TUI（2026-11-24 `--help` 確認）。
   - `herdr-core` 的 `hc machine --via` 與 `hc connect` 機制可行性已查證（2026-12-01 `--help` / `--skill` 確認）。
+  - Herdr tab 名稱可從 `hc get <HC_TERMINAL_ID>` 的 `labels.where`（`<space> / <tab>`）取得；`hc` 單次查詢約 0.1 秒（2026-12-05 實測）。
+- **實作備註**：
+  - 顯示別名＝workspace tab 名，否則 `<folder>-<pid>`；`session_id` fallback 仍為 `<harness>-<pid>`（`id_source` 會標為 `pid:<pid source>`）。
+  - `hail reg` 為冪等原子操作，輸出自驗資訊（`pid=<n>:alive`、`id_src`、`pid_src`、`ws`、`unread`）；`who` 亦顯示 `via`／`pid`／`ws`。
+  - pid 掃描成本：Windows `Get-CimInstance` 約 0.8 秒，因此 (a) bridge 於 `~/.hail/hosts/<session>.json` 公布真實 PID（`pid_source=host-file:*`），(b) 掃描結果寫入 tmpdir 快取（命中 10 分鐘／未命中 60 秒）。
+  - CLI 慣例：`reg`／`unreg` 為短名，`register`／`unregister` 保留相容；`reg --force` 先刪除當前 session row 再重建（疑難排解用），一般改名改用 `reg --reset-name`。
+  - Herdr tab 查詢有 2 秒 timeout 與 graceful fallback（回到 `HC_TERMINAL_ID`）；合成 env（測試）不會 spawn `hc`。
 - **待實作驗證**：Orca Terminal / T3 Code 的具體 Tab 命名 API 與跨機 `connect` 斷線重連細節，將於後續實作 stage 驗證後回填此節。
 
 ---
@@ -248,3 +293,29 @@ sequenceDiagram
 
 - **專案命名**：暫定 `hail`，實作前可確認最終 CLI 指令名稱（避免與 `@ctliz/agent-hail` 撞名）。
 - **後續交付路線**：規劃於 `TRACK-hail.md` 拆分為 `hail.mvp-core`、`hail.workspace-adapters` 與 `hail.remote-connect` 三個實作 stage。
+
+## Squad 三項 CLI 改進（已實作）
+
+### 訊息本文檔案輸入
+
+- `send`、`ask`、`reply` 共用 `--file <path-or->`；`-` 代表從 stdin 讀至 EOF。
+- positional text 與 `--file` 互斥；同時提供時報錯，不採用優先序猜測。
+- 檔案以 UTF-8 讀取，不 trim、不改寫換行；空本文沿用現有拒絕語意。`--file -` 在 stdin 為 TTY 時報錯，避免互動終端無限等待。
+- 相對路徑以目前工作目錄解析。本文不得拼入 shell command、CLI argv、錯誤訊息或一般 log；遠端傳送沿用既有 NDJSON text 欄位。
+
+### 名稱碰撞與穩定後綴
+
+- `name` 是跨 room 的全域路由鍵，因此所有來源的別名都必須唯一；包含明確 `--name` 和 Workspace Adapter 產生的別名（碰撞時例如 `pi@t1h-2`）。大小寫不敏感，後綴採 `base-2`、`base-3` 遞增。
+- 以 `session_id` 判定同一 session 的重複 `reg`，重複註冊更新 presence，不另配後綴。新增 `name_base`／正規化 `name_key` 持久化命名意圖與唯一鍵，讓自動後綴在 heartbeat 和重啟後保持穩定；tab 名改變或 `--reset-name` 才重新配置。
+- Offline row 保留歷史與可定址性，因此仍保留其 alias；只在 `--force` 刪除 row 後釋出名稱。此決策避免同一 alias 在不知情下改指向另一個 session。
+- name allocation、row upsert 與 unique key 必須在 SQLite `BEGIN IMMEDIATE` 交易內完成，並以 unique index 作最後防線。migration 對既有重名 row 依 `created_at, session_id` 穩定排序，第一筆保留原名，其餘分配下一個空後綴；歷史 message 的 `to_session` 不變。
+
+### 廣播與 ping-pong 防護
+
+- 支援 `hail send "@all" <text>`、`hail send "@all <prefix>" <text>`，並提供較不受 shell quoting 影響的 `hail send --all-prefix <prefix> <text>`。prefix 以唯一 alias 作不分大小寫的 starts-with 匹配。
+- V1 只 fan-out 至本機 registry 中、符合 `listSessions()` 存活判斷、同 room、且非發訊者的 sessions；remote presence 尚未交換，不將未確認在線的遠端 sessions 納入廣播。
+- 一次廣播有一個 `broadcast_id`，每個收件者各有一筆 message，帶相同 `broadcast_id`、`is_broadcast=true`、`expects_reply=false` 且無 `ask_id`。以 `(broadcast_id, to_session)` 唯一鍵確保同一 broadcast 不會對同一 session 重複投遞。fan-out 先原子寫入所有目標列，再逐一送 adapter；單一目標失敗不取消其他目標，結果回報總數及各 delivery 狀態。
+- `ask @all`、`ask --all-prefix` 與 `reply` 對廣播一律拒絕，不降級成 `send`。廣播是 one-way。
+- Router 記錄每個收件者尚未明確處理的廣播來源。接收 session 對來源 session 的未連結 outbound，以及任何再廣播，預設回傳 `{filtered:true, reason:"broadcast_ping_pong_blocked"}` 且不寫 message。只有 `--allow-broadcast-reply <broadcast_id>` 可解除該一筆抑制，且只能單播給原發者；此選項不能與 `@all` 或 prefix fan-out 混用。這讓 router 能以來源 metadata 強制攔截，而不依賴模型自行遵守 skill。
+
+以上契約已落地於 CLI、SQLite store、Router 與 User-level Skill。V1 廣播只包含本機在線 registry session；尚未交換遠端 presence，因此不宣稱支援遠端自動 fan-out。

@@ -1,0 +1,86 @@
+# `hail` 專案緣起與架構演進歷程
+
+最後更新：2026-12-15  
+主討論來源：Antigravity 對話 `71221ae4-8ccb-4f3c-b254-1bcf41b0355f`（2026-11-14 ～ 2026-12-15，工作目錄 `D:\GitDev\agent-coder`），並彙整獨立建倉後 `D:\GitDev\hail`（12/02 ～ 12/08）之架構實作與 PoC 紀錄。
+
+---
+
+## 一、核心動機：我們當初想解決什麼問題？
+
+在多視窗、多 Coding Agent（Pi、Claude Code、Codex CLI、Antigravity、jcode、OpenCode）並行工作的日常場景中，我們需要一套符合以下四項條件的對講工具：
+
+1. **各開各的視窗、去中心化互相敲門**：不強迫把所有 Agent 塞進同一個大管家視窗。
+2. **Idle 時能主動收到通知並喚醒（Push / Wake）**：對方停下來等人類輸入時，寄信過去仍能叫醒它處理，而非永遠卡在信箱等人工提醒。
+3. **零專案污染（User-level）**：不在每個專案 Repo 塞 `.mcp.json`、`.concord/` 或改寫專案 `AGENTS.md` / `CLAUDE.md`，且支援跨 Repo 與跨主機互通。
+4. **Windows 原生穩定**：不踩 Unix socket、`fsyncSync EPERM`、`node-gyp` 原生編譯或 `.vbs` 閃窗坑。
+
+---
+
+## 二、演進時間軸（從調研到獨立建倉）
+
+### Phase 1：跨 Harness Intercom 探索與純 MCP 天限（2026-11-14 ～ 2026-11-24）
+- **實測 `@ctliz/agent-intercom-*`**（紀錄於 `D:\GitDev\agent-coder\docs\agent-intercom-windows-evaluation.md`）：
+  - 在 Windows 上踩到 `fsyncSync EPERM`、`tsx` 路徑、`broker-launch.vbs` 閃窗、以及 `AGENT_INTERCOM_SCOPE_ID` 隔離等問題。
+  - 更根本的發現：**純 MCP 協定本身是請求-回應模型，Server 在 Agent 處於 `idle` 時無權主動 `triggerTurn`**；唯獨 Pi 透過原生 Extension（`pi.sendMessage(..., { triggerTurn: true })`）能即時醒來。
+- **盤點協定與各家原生 IPC（2026-11-24）**：
+  - 檢視 Zed **ACP**（主從式 stdio 子進程包裝，非獨立視窗互敲）、Google **A2A**（協定有 Push 但前景 TUI 不會自開 HTTP Server）、**OpenAB**（中心化聊天平台橋接）。
+  - 實機盤點 6 大 Coding Agent 的前景注入能力：確認 `jcode`（`jcode transcript --mode send` / `debug`）、`OpenCode`（`opencode serve/api`）、`Pi`（Extension API）、`Codex`（`codex queue` / `app-server`）具備不同程度的門鈴；`Agy` 與本機 `Claude Code` 前景視窗則無原生對外 socket 注入。
+
+### Phase 2：關鍵轉折點 — `Get-Concord-AI/concord-mcp` 評估與四家實測（2026-11-25 ～ 2026-12-01）
+- **初步評估（2026-11-25）**：船長提出評估 `Get-Concord-AI/concord-mcp`。研究發現它比純 MCP 更進一步，透過「本地 SQLite (`concord.db`) + `concord inbox watch --once` 背景阻塞喚醒 + `Stop`/`PostToolUse` Hooks + Codex app-server」繞過純 MCP 無法喚醒的天限。
+- **四家實機相容性測試（2026-12-01）**（紀錄於 `D:\GitDev\agent-coder\docs\concord-mcp-compatibility-evaluation.md`）：
+  - 在隔離目錄 `.scratch/concord-repo` 實測 `@concord-ai/concord-mcp@0.26.0` 與 **Claude Code、Codex CLI、Antigravity (`agy`)、Pi**：
+    - **Claude Code**：`native-monitor` 最順。
+    - **Codex CLI**：一般啟動無 idle 喚醒，須走 `concord adapters codex`（app-server）。
+    - **Antigravity (`agy`)**：驗證 `concord inbox watch --once` 確實能秒收來自 `codex-t1` 的訊息並退出喚醒；但也踩到兩個坑——`agy -p` 非互動模式會因背景 watcher 永不退出，且 Agy 匯出的 `ANTIGRAVITY_AGENTAPI_EXE` 會滲透到子 shell 造成身分誤判。
+    - **Pi**：官方無 adapter 且 `pi -p` 看不到 MCP 工具，但改跑 **`concord work` 純 CLI** 即可無縫與其他三家共讀寫同一份 SQLite。
+  - **同時觀察到 `concord` 的全域副作用**：`concord setup` 會掃描並修改本機其他工具設定（例如連帶寫入 DeepSeek Harness 的 `cordis.patch.yml`），且內建 Telemetry。
+
+### Phase 3：關鍵拍板 — 拔掉 MCP，自建 `hail`（2026-12-01 22:43 ～ 2026-12-02 16:05）
+- **架構決策（2026-12-01 晚間）**：
+  - 既然 `concord work` 證明了「純 CLI + SQLite」比 MCP 更通用、零相容門檻，船長拍板直接走 **「User-level Agent Skill + 純 CLI 核心 + 可插拔 Adapter」** 路線，並提出要比 `concord-mcp` 做得更好的三項關鍵設計：
+    1. **將 Adapter 拆為兩條正交擴充軸**：**Harness Adapter**（管身分與喚醒）與 **Workspace / Host Control Plane**（整合 Herdr / Orca / T3 Code 的 Tab 名稱同步、未讀徽章與補位喚醒，後續於 `12/02` 補強支援無 PTY 之原生 SDK / ACP UI 宿主與 `HAIL_SESSION_ID > PID` 優先序）。目前實作已涵蓋 5 家 Harness（`pi` / `claude-code` / `codex` / `jcode` / `antigravity`，`OpenCode` 暫未納入）與 4 個 Workspace（`acp-host` / `herdr` / `orca` / `osc`；`T3 Code` 尚留待規格規劃，且 `draft_wait` 目前僅 `herdr` 實作）。
+    2. **吸收三家開源精華**：借鑑 `herdr-core`（`draft_wait`、`--if idle`、自帶回信信封、`--skill`、以及 `machine --via` + `connect` 跨主機 stdio NDJSON 穿透 NAT）、`nicobailon/pi-intercom`（狀態廣播與 Busy Smart Queue）、`@ctliz/agent-intercom`（`ask`/`send` 語意分離與 Loop Guard）。
+    3. **Windows First & 零依賴**：採用 Node.js 24 內建 `node:sqlite`（WAL），零 `node-gyp` 編譯、零 Telemetry、無 `fsyncSync EPERM`。
+- **規劃與三階段實作（2026-12-01 ～ 2026-12-02）**：
+  - 於 `D:\GitDev\agent-coder` 立 `intercom` 軌並產出架構規格（含架構圖與 4 張循序圖），依序完成並整併 `mvp-core`、`workspace-adapters`、`remote-connect` 三個 Stage，並於 Windows 實測 Pi / Agy / Claude Code / Codex CLI / jcode 五家連通性，同時補上 PID 存活自動剔除幽靈與非互動／Subagent 過濾。
+- **定名 `hail` 與獨立搬遷（2026-12-02 16:05）**：
+  - 因 `intercom` 撞名過多，船長選定航海呼叫用語 **`hail`**（4 字母、短且呼應船長／Orca 生態），正式搬遷獨立成專案 `D:\GitDev\hail`（root commit `af738d9`），並切換全域 CLI 與 User-level Skill／Pi Extension。
+
+### Phase 4：獨立深化、喚醒突破與借鑑落地（2026-12-04 ～ 2026-12-08）
+- **身分溯源、Hooks 遷移與控制面打磨（12/04 ～ 12/08）**：
+  - 統一 `host-identity.mjs` 原子身分解析與 `id_src`／`pid_src` 溯源，導入 `~/.hail/hosts/<sid>.json` 零延遲 PID 提示、90 秒心跳 TTL 與舊版 `<harness>-<pid>` row 收編；補齊 `hail hook`／`install --dry-run` 舊 hook 遷移、`--reset-name` 與 `unreg` 保留離線 row、Herdr（`hc get` `labels.where`）／Orca（`ORCA_TAB_NAME`／`whoami`）名稱同步及 `pi` bridge 穩定 fnm node 路徑，並建立 `dev/adapters-status.md` 作為實作現況單一入口。
+- **Codex CLI `codex queue --thread` 與競態防護（12/08）**：
+  - 完成 Codex CLI 0.174.0 三路徑 PoC（idle、active-turn 排隊、無 server 保留），改走 `codex queue --thread`（刻意不帶 `--resume` 以免搶奪 single active writer），並以 `dispatching` 中介狀態防止與 `PostToolUse`／`Stop` hooks 重複投遞或失敗漏訊。
+- **Antigravity (`agy`) 升級免背景 `agentapi` 直投（12/08）**：
+  - 實測確認 `agy.exe` 會注入 `ANTIGRAVITY_LS_ADDRESS` 與 `ANTIGRAVITY_CSRF_TOKEN`：`hail reg` 將 endpoint 寫入 `~/.hail/hosts/<sid>.json` 後，發送端可直接以 `agy agentapi send-message` 即時喚醒 `idle` 對話（不再強依賴背景 `hail watch --once`），並配合 `~/.gemini/config/hooks.json`（camelCase protojson `SessionStart`/`PreInvocation`/`Stop` 及 subagent／loop 過濾）保底補收。
+- **`mco-org/squad` 對比與三項 CLI 改進落地（12/08）**：
+  - 對比 Rust 專案 `mco-org/squad`（見 `D:\GitDev\agent-coder\docs\mco-squad-vs-hail-review.md`），確認純阻塞式 `receive --wait` 無法解決 idle 喚醒，但提煉出 3 項改進並已於本倉實作與回歸測試完成（見 `dev/backlog.md`）：`--file <path|->`、`name_base`／`name_key` 唯一索引與穩定後綴、以及本機 `@all`／`--all-prefix` 廣播＋Router 層 `broadcast_ping_pong_blocked`／`--allow-broadcast-reply` 防護（V1 廣播限本機，未納遠端）。
+
+---
+
+## 三、`hail` 與 `concord-mcp` 及各參考專案的血緣對照
+
+| 來源專案 | `hail` 吸收的設計 | `hail` 刻意捨棄／改進之處 |
+|---|---|---|
+| **`Get-Concord-AI/concord-mcp`** | 本地 SQLite 共享狀態、純 CLI（`work`）取代 MCP 的驗證思路、`watch --once` 背景阻塞喚醒、依 Harness 拆分 Hooks／Monitor | 移除 MCP Server 與 Repo 內 `.concord/` 污染；移除 Telemetry 與自動掃描亂改他廠設定；將耦合的 15 家適配抽離成可插拔 Registry；補齊 Pi / jcode 與 Workspace Control Plane，並進一步演化出 `agy agentapi` 免背景直投與 `codex queue` 競態防護 |
+| **`herdr-core` (`hc`)** | `--skill` 自帶手冊、`--if idle`、`draft_wait`（選配）、自帶回信指令信封、`machine --via` + `connect` 跨機 stdio NDJSON 穿透 NAT | 不強制所有 Agent 必須由 PTY 託管啟動，保留各開獨立視窗與 SDK/ACP UI 宿主支援 |
+| **`nicobailon/pi-intercom` & `@ctliz/agent-intercom`** | `idle/thinking/tool` 狀態感知、Busy 排隊、`send`/`ask`/`reply` 語意與 `askId`、Pi Extension `triggerTurn` | 以 SQLite WAL（`node:sqlite`）取代常駐 Broker Daemon，避開 Windows `fsyncSync EPERM` 與 `.vbs` 閃窗 |
+| **`mco-org/squad`** | `--file <path-or->` 讀檔／stdin、全域唯一別名與穩定自動後綴、`@all` / `--all-prefix` 本機群播（升級加入 Router 層防 ping-pong，**已實作落地**） | 不採 Repo 內 `.squad/` 隔離與純阻塞式 `--wait` 工作迴圈 |
+
+---
+
+## 四、原始紀錄與證據索引
+
+- 本機四家 Agent 盤點確認（2026-12-15 查證 `2026-11-24`～`12-02`）：`pi`、`codex`、`claude` 在該時間窗內皆無額外 `concord` 架構討論（僅參與 `12/01`～`12/02` 相容性／連通性實測），完整脈絡均集中於 Antigravity 主對話 `71221ae4-8ccb-4f3c-b254-1bcf41b0355f`。
+- 相關研究與歷史文件（位於 `D:\GitDev\agent-coder`）：
+  - `docs/agent-intercom-windows-evaluation.md`（2026-11-14）
+  - `docs/concord-mcp-compatibility-evaluation.md`（2026-12-01）
+  - `dev/planning/TRACK-intercom.md` 與 `dev/archive/stages/STAGE-intercom.*.md`（2026-12-01 ～ 12-02）
+  - `docs/mco-squad-vs-hail-review.md` 與 `docs/hail-squad-adoption-draft.md`（2026-12-08）
+- 本倉現行架構與工程紀錄（位於 `D:\GitDev\hail`）：
+  - `dev/specs/hail.architecture.md`：系統架構與循序圖規格
+  - `dev/adapters-status.md`：各 harness／workspace adapter 實作現況、喚醒能力與已知缺口
+  - `dev/backlog.md`：Squad 三項 CLI 改進落實摘要與 Codex CLI `codex queue` PoC 驗收紀錄
+  - Wave 1 契約定型與診斷基線落地（2026-12-16）：區分 `inline` 與 `pointer` 門鈴邊界（`--delivery` / `hail read [--peek]`）、建立 `accepted_at` / `fetched_at` 多階段回條與唯讀 `hail msg <id>`、補齊嚴格唯讀 `hail whoami --json` 與 `who --json`（`name_base` / `alive` / `liveness_source`）及 `--json` 結構化錯誤，並新增 `hail doctor` 檢查 SQLite 健康、hook/bridge 版本漂移與在線 Session 可達性。
+- 驗證基線：`node --test test/*.test.mjs`（6 支測試檔，63/63 通過）
