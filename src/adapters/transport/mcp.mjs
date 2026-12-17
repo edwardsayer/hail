@@ -387,6 +387,8 @@ export const mcpTransport = {
     const machine = getMachine(machineName, explicitHome);
     if (!machine) throw new Error(`Unknown machine: ${machineName}`);
     const hub = machine.hub || machine.name;
+    // mcp2cli 契約不變；以 HAIL_NODE 環境變數告知 Gateway 的本機節點身分（供 Hub 端 to 過濾）
+    const relayEnv = { ...env, HAIL_NODE: localMachine };
     const state = readRelayState(hub, explicitHome);
     state.machine = machineName;
     if (!Array.isArray(state.pending_acks)) state.pending_acks = [];
@@ -488,7 +490,7 @@ export const mcpTransport = {
         const res = await runMcp2cli(
           machine,
           ["events", "poll", "--cursor", String(state.last_cursor || ""), "--limit", String(DEFAULT_POLL_LIMIT)],
-          { timeoutMs: pollTimeoutMs, env }
+          { timeoutMs: pollTimeoutMs, env: relayEnv }
         );
         if (!res.ok) throw new Error(res.error || `mcp2cli events poll failed (${res.status || "error"})`);
         let sawEnd = false;
@@ -535,7 +537,7 @@ export const mcpTransport = {
       const args = [...resolved.baseArgs, hub, "events", "stream", "--cursor", String(state.last_cursor || "")];
       let proc;
       try {
-        proc = spawn(resolved.command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env });
+        proc = spawn(resolved.command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true, env: relayEnv });
       } catch (error) {
         scheduleReconnect(error);
         return;
@@ -667,7 +669,7 @@ export const mcpTransport = {
             local_sessions: localSessions,
           }),
           timeoutMs: heartbeatTimeoutMs,
-          env,
+          env: relayEnv,
         });
         emit({ type: "heartbeat", ok: Boolean(res.ok), error: res.ok ? null : res.error });
       } finally {
@@ -765,7 +767,17 @@ export const mcpTransport = {
   },
 
   /** `events poll` 單輪（cursor 由呼叫端帶入／帶回，不寫 relay 狀態檔）。 */
-  async syncSince(cursor, { machine: passedMachine, explicitHome, machineName, limit = DEFAULT_POLL_LIMIT, env = process.env } = {}) {
+  async syncSince(
+    cursor,
+    {
+      machine: passedMachine,
+      explicitHome,
+      machineName,
+      localMachine = getLocalMachineName(),
+      limit = DEFAULT_POLL_LIMIT,
+      env = process.env,
+    } = {}
+  ) {
     const machine = passedMachine || (machineName ? getMachine(machineName, explicitHome) : null);
     const cursorStr = cursor === undefined || cursor === null ? "" : String(cursor);
     if (!machine) {
@@ -781,7 +793,7 @@ export const mcpTransport = {
     const res = await runMcp2cli(
       machine,
       ["events", "poll", "--cursor", cursorStr, "--limit", String(limit)],
-      { env }
+      { env: { ...env, HAIL_NODE: localMachine } }
     );
     if (!res.ok) {
       return {

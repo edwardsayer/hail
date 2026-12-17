@@ -10,6 +10,7 @@ history:
   - "2026-12-17: 依 track-plan 建立 remote 軌，承接跨網聯邦傳輸、雲端中繼郵局與 MCP Hub 路線"
   - "2026-12-17: remote.transport-abstraction 完成並歸檔（merge e3f4a6e）"
   - "2026-12-17: remote.mcp2cli-transport 完成並歸檔（merge ef1c130）"
+  - "2026-12-17: 拍板 Route 3A Node VPS hail-hub；cloud-relay-hub 實作與 PoC-3（已交付、待整合）"
 ---
 # Track: remote — Hail 跨機傳輸抽象、跨網聯邦與雲端中繼郵局（MCP Hub）
 
