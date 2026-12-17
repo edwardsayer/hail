@@ -3,7 +3,7 @@ schema_version: 2
 track: cloudbots
 tags: [hail, cloudbots, webhook, harness, hmac, poc]
 stage: webhook-adapter
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-cloudbots
 branch: feat/cloudbots
 authorized_through: local_integration
@@ -28,23 +28,16 @@ history:
   - "2026-12-17: R10 PASS-with-risk；Stage diff/review trace 與重複 assertion 於 R11 收斂"
   - "2026-12-17: R11 Stage reviewer rows／diff evidence 與 test duplicate cleanup 完成（test commit f6c3a7f）；reviewer 提醒 summary stale，納入 R12 修正"
   - "2026-12-18: R12/R13 summary review PASS-with-risk；R14 對齊歷史產品 revision 與 diff evidence path"
-wait_on: user
-wait_kind: approved_rev
-wait_scope: stage
-wait_gate_id: risk
-wait_release_condition: user: 明確接受 R14 PASS-with-risk 報告所列殘餘並提供 risk approval evidence
-wait_summary: R14 reviewer verdict is PASS-with-risk; accept the documented nonce-cache, real-Bot, Supervisor, and same-room residual limitations to release the reviewer gate, or specify additional mitigations to authorize
-wait_artifact: tests/cloudbots/cloudbots.webhook-adapter-R14/review.md
-wait_since: 2026-12-18
+  - "2026-12-18: 使用者核准 R14 殘餘風險（A 放行）；同步 master 5276175 並整合（merge 977d3ea），完成 finalize 歸檔"
 ---
 # Stage: cloudbots.webhook-adapter — 出站 `webhook` Harness Adapter 與 HMAC 回呼契約
 
 ## 1. 現況摘要
 - 進度：完成 11；移交 0
-- 當前焦點：R13 checkpoint review PASS-with-risk 已記錄；R14 正更正歷史 trace 與 R12 evidence path。master `32e73c1` 已同步於 merge `838ed60`，產品修正 revisions 為 `1788837`／`5d68e55`／`bec7b1a`，113/113 full 與 14/14 webhook tests 通過
-- 阻塞：master merge slot 已撤回，需 R14 reviewer PASS 後重新申請
-- 下一步：完成 R14 trace／path 修正並取得 reviewer PASS，再向 `hail-main` 申請新 master slot；核配前不寫 `D:\GitDev\hail`
-- 最後更新：2026-12-18（R14）
+- 當前焦點：已完成並歸檔（merge `977d3ea`；來源 `feat/cloudbots` `17c449c`）
+- 阻塞：無
+- 下一步：無（已結案歸檔）
+- 最後更新：2026-12-18（R15）
 
 ## 2. 目標與範圍
 讓 `hail send` / `hail ask` 能直接呼叫外部 HTTP Webhook Bot（例如 Grok Bot 或自訂 Webhook Agent）：
@@ -305,5 +298,22 @@ wait_since: 2026-12-18
 - Spec：無影響（R14 僅修正 Stage/R12-R13 trace）
 - 續接：R14 reviewer 未發現產品碼或測試缺陷；其 Stage P2-1／P2-2 與受審 repo 事實矛盾，已如實並陳。Track-handoff 仍要求對 PASS-with-risk 殘餘明確 risk approval；未取得之前不釋放 report_pass、不寫 master、不宣告 done。
 - 下一步：取得 user risk decision 後，若核准則記 `核准證據：risk` 並重新申請 master slot；若不核准則依指示評估額外 mitigation
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R15（2026-12-18）：使用者風險核准、主線整合與 finalize 歸檔
+- 授權依據：2026-12-17 使用者核准 `cloudbots.webhook-adapter`（`authorized_through: local_integration`）；2026-12-18 07:41 使用者拍板接受 R14 殘餘風險（A 放行）；依 hail-main 協調指令（msg_8693faf2fb2d）核配 master `5276175` 獨佔合併時段完成整合與 finalize。
+- 核准證據：risk｜rev: 520aacd｜ref: 使用者 2026-12-18 07:41 明確拍板「R14 PASS-with-risk 殘餘風險拍板 -- A 放行」（hail-main 傳達 msg_8693faf2fb2d）
+- 做了什麼：在 worktree 合併 master `5276175` 並解決 `dev/origin-journey.md`／`dev/specs/hail.architecture.md` 衝突（merge commit `17c449c`，全量 129/129 通過）；於核配時段在 `D:\GitDev\hail` 執行 `git merge --no-ff feat/cloudbots`（整合前 master `5276175`，merge commit `977d3ea`），重跑 `node --test test/*.test.mjs` 129/129 與 `hail adapters list` 含 `webhook`；清除 wait_on=user、`status: done`、通過 pre-finalize 檢查後歸檔至 `dev/archive/stages/STAGE-cloudbots.webhook-adapter.md` 並更新 `dev/planning/TRACK-cloudbots.md`。
+- 回合結果：product
+- 回合出口：complete
+- 證據：diff: repo=D:\GitDev\hail (branch=master) base=5276175 head=977d3ea (merge feat/cloudbots 17c449c: webhook adapter, atomic callback rate cap, DIFC taint, tests/docs)
+- 證據：command: node --test test/*.test.mjs → PASS (129/129, 0 fail, 0 skipped on master 977d3ea; 17 test files)
+- 證據：command: node bin/hail.mjs adapters list → includes webhook (http-webhook, queue-while-busy)
+- 證據：command: track_status.py --check --track cloudbots --stage cloudbots.webhook-adapter --phase pre-finalize → PASS
+- 證據：command: track_status.py --check --track cloudbots --phase final --all → PASS
+- Spec：已同步（dev/adapters-status.md §1.4／§4／§7、dev/specs/hail.architecture.md、dev/origin-journey.md、src/skill.mjs、skills/hail/SKILL.md）
+- 續接：本 stage 已合入 `master`（`977d3ea`）並歸檔至 `dev/archive/stages/STAGE-cloudbots.webhook-adapter.md`，無未完項。
+- 下一步：無（本 stage 已結案；後續依 2026-12-17 22:39 使用者授權，釋出 master 時段後於 D:\GitDev\hail-wt-cloudbots 依序推進 `cloudbots.openai-dot-mcp-events` -> `cloudbots.claude-duet-mcp-tasks` -> `cloudbots.muse-bot-bridge`）
 <!-- track-next:1 -->
 <!-- track-exit:1 -->

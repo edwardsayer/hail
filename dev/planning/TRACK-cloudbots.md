@@ -7,6 +7,7 @@ specs:
   - specs/hail.architecture.md
 history:
   - "2026-12-17: 依使用者規劃建立 cloudbots 軌，切分 Webhook Bot、OpenAI Dot、Claude Duet 與 Muse Bot 介接路線"
+  - "2026-12-18: cloudbots.webhook-adapter 完成並歸檔（merge 977d3ea；master 5276175 整合後 129/129 通過）"
 ---
 # Track: cloudbots — 雲端／外部 Bot 介接（Webhook、Muse、OpenAI Dot、Claude Duet）
 
@@ -24,7 +25,7 @@ history:
 ## 2. Stage 清單
 | stage | 說明 |
 |---|---|
-| `cloudbots.webhook-adapter` | 出站 `webhook` Harness Adapter（HTTP POST / HMAC 簽章 / callback 路由 / PoC-1） |
+| `cloudbots.webhook-adapter` | （2026-12-18 已完成並歸檔，merge `977d3ea`）出站 `webhook` Harness Adapter（HTTP POST / HMAC 簽章 / callback 路由 / PoC-1；rate cap、DIFC taint） |
 | `cloudbots.openai-dot-mcp-events` | OpenAI Dot 介接（Remote MCP `2026-07-28` `MCP Events` 訂閱 + Fetch-by-ID） |
 | `cloudbots.claude-duet-mcp-tasks` | Claude Duet 介接（`MCP Tasks` 長等待與非同步續接迴圈） |
 | `cloudbots.muse-bot-bridge` | Muse Bot 介接（外層輪詢喚醒／Webhook 雙模橋接與頻率防護） |
@@ -36,7 +37,7 @@ history:
 
 ## 3. 跨 stage 注意事項
 - **與 `remote` 軌邊界**：`remote` 負責傳輸通道與 Always-on MCP Hub 基礎設施；本軌專注於個別雲端 Bot 協議適配與認證／喚醒生命週期。
-- `cloudbots.webhook-adapter` 僅依賴 `core.wave1-baseline`，可早於雲端 MCP Hub 先行驗證出站 HTTP Webhook Bot 場景。
+- `cloudbots.webhook-adapter` 已完成並提供共用的 webhook 節點設定／HMAC 簽章／callback 驗簽與 wake-rate cap、DIFC taint 契約；上游 `remote.cloud-relay-hub` 已於 master `5276175` 歸檔，後續 `openai-dot-mcp-events` 等 stage 可沿用。
 
 ## 4. 規格與依據
 - [cloud-relay-and-mcp-federation-proposal.md](../specs/proposals/cloud-relay-and-mcp-federation-proposal.md) — 第 1.1、2.1、4.2、5.3 節（Dot / Duet / Grok / Muse 協作模式與 Webhook / MCP Events / Tasks 介接設計）
