@@ -15,7 +15,9 @@ import { runDoctor } from "../src/doctor.mjs";
 import { resolveIdentity } from "../src/identity.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
 import { removeAgyEndpoint, writeAgyEndpoint } from "../src/adapters/harness/agy.mjs";
+import { isPeekDisabled, mergeHostHint } from "../src/adapters/harness/host-identity.mjs";
 import { createWorkspaceRegistry } from "../src/adapters/workspace/registry.mjs";
+import { formatPeekOutput, peekSession } from "../src/peek.mjs";
 import { addMachine, listMachines, removeMachine } from "../src/remote/machines.mjs";
 import { runConnectServer, startRemoteRelay } from "../src/remote/connect.mjs";
 import {
@@ -60,11 +62,12 @@ Commands:
   send --all-prefix <prefix> <text>  Broadcast to live sessions whose names start with prefix
   read <id>                Fetch a specific message by message_id or unique prefix (--peek to inspect unread)
   msg <id>                 Inspect message or broadcast delivery receipt (strictly read-only)
+  peek <target>            Read-only peer observation (transcript / --screen / activity; never wakes peer)
   drain                    Read unread messages (--mark-read to acknowledge)
   watch                    Wait for inbound messages (--once to exit on first batch)
   tail                     Inspect recent room messages
   doctor                   Diagnose SQLite health, hook/bridge drift, and live session reachability
-  hook <Event>             Run harness hook bridge (SessionStart|PostToolUse|Stop|SessionEnd)
+  hook <Event>             Run harness hook bridge (SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|Stop|SessionEnd)
   rewake                   Wait in background (asyncRewake Stop hook) and exit 2 on inbound message
   install <id>             Install harness or workspace integration (--dry-run to preview)
   uninstall <id>           Uninstall harness or workspace integration (--dry-run to preview)
@@ -85,6 +88,9 @@ Global Options:
   --file <path|->          Read exact message body from a UTF-8 file or stdin (-)
   --delivery <mode>        Envelope delivery mode: auto | inline | pointer (default: auto)
   --peek                   With read: inspect message without marking fetched/read
+  --screen                 With peek: prefer workspace readScreen() over transcript tail
+  --lines <n>              With peek --screen: max terminal lines to display (default: 40)
+  --tool <name>            With status: current active tool name
   --all-prefix <prefix>    Broadcast to live sessions with a matching name prefix
   --allow-broadcast-reply <id>  Allow one unicast reply to the sender of a broadcast
   --reset-name             With reg: hand the alias back to the default (tab name / <folder>-<pid>)
@@ -146,6 +152,9 @@ async function main() {
       "allow-broadcast-reply": { type: "string" },
       delivery: { type: "string", default: "auto" },
       peek: { type: "boolean", default: false },
+      screen: { type: "boolean", default: false },
+      lines: { type: "string", default: "40" },
+      tool: { type: "string" },
       ask: { type: "string" },
       "max-hops": { type: "string", default: "5" },
       "if-idle": { type: "boolean", default: false },
@@ -155,7 +164,7 @@ async function main() {
       all: { type: "boolean", default: false },
       once: { type: "boolean", default: false },
       timeout: { type: "string", default: "0" },
-      limit: { type: "string", default: "20" },
+      limit: { type: "string" },
       "target-dir": { type: "string" },
       "dry-run": { type: "boolean", default: false },
       ssh: { type: "string" },
@@ -190,6 +199,9 @@ async function main() {
   }
   if (values.peek && values["mark-read"]) {
     throw new HailError("--peek cannot be combined with --mark-read.", { code: "invalid_args" });
+  }
+  if (values.screen && cmd !== "peek") {
+    throw new HailError("--screen is only supported by peek.", { code: "invalid_args" });
   }
   if (values.delivery !== "auto" && !["send", "ask", "reply"].includes(cmd)) {
     throw new HailError("--delivery is only supported by send, ask, and reply.", { code: "invalid_args" });
@@ -422,6 +434,8 @@ async function main() {
         workspace_target: registeredRow?.workspace_target || identity.workspace_target || "",
         registered: Boolean(registeredRow),
         status: registeredRow?.status || "unregistered",
+        current_tool: registeredRow?.current_tool || "",
+        last_activity_at: registeredRow?.last_activity_at ?? null,
         alive: liveness.live,
         live: liveness.live,
         liveness_source: liveness.source,
@@ -484,6 +498,35 @@ async function main() {
     }
   }
 
+  if (cmd === "peek") {
+    const target = positionals[1];
+    if (!target) {
+      throw new HailError("Target session is required for hail peek.", { code: "invalid_args", retryable: false });
+    }
+    const ro = openReadOnlyStore(values.home);
+    try {
+      if (!ro.exists || !ro.db) {
+        throw new HailError(`Target session not found: ${target}`, {
+          code: "target_not_found",
+          retryable: false,
+        });
+      }
+      const res = await peekSession(ro.db, target, {
+        screen: values.screen,
+        lines: Number(values.lines) || 40,
+        limit: Number(values.limit) || 8,
+        hostHintDir,
+        harnessRegistry: registry,
+        workspaceRegistry,
+        env: process.env,
+      });
+      output(res, values.json, formatPeekOutput);
+      return;
+    } finally {
+      ro.close();
+    }
+  }
+
   const store = openStore(values.home);
   try {
     switch (cmd) {
@@ -508,6 +551,8 @@ async function main() {
             idSource: sess.id_source,
             env: process.env,
           });
+        } else if (isPeekDisabled(process.env)) {
+          mergeHostHint(hostHintDir, sess.session_id, { harness: sess.harness, peek_disabled: true }, { env: process.env });
         }
         output(sess, values.json, (s) => {
           const pidTrusted =
@@ -541,8 +586,12 @@ async function main() {
             idSource: sess.id_source,
             env: process.env,
           });
+        } else if (isPeekDisabled(process.env)) {
+          mergeHostHint(hostHintDir, sess.session_id, { harness: sess.harness, peek_disabled: true }, { env: process.env });
         }
-        const updated = setAgentStatus(store, identity.session_id, values.status, values.detail);
+        const updated = setAgentStatus(store, identity.session_id, values.status, values.detail, {
+          currentTool: values.tool,
+        });
         output(updated, values.json, (s) => `${s.name} status=${s.status}`);
         break;
       }
@@ -690,6 +739,8 @@ async function main() {
           room: values.room,
           interactiveOnly: true,
           cwd: hookCwd,
+          hookInput,
+          hostHintDir,
         });
         if (values.json) {
           output(

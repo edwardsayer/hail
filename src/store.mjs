@@ -80,6 +80,7 @@ function migrateSchema(db) {
         room TEXT NOT NULL DEFAULT 'global',
         status TEXT NOT NULL DEFAULT 'idle',
         detail TEXT DEFAULT '',
+        current_tool TEXT NOT NULL DEFAULT '',
         pid INTEGER,
         capabilities_json TEXT NOT NULL DEFAULT '[]',
         workspace_type TEXT NOT NULL DEFAULT '',
@@ -88,6 +89,7 @@ function migrateSchema(db) {
         pid_source TEXT NOT NULL DEFAULT '',
         name_is_default INTEGER NOT NULL DEFAULT 1,
         unread_count INTEGER NOT NULL DEFAULT 0,
+        last_activity_at INTEGER,
         last_seen_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
@@ -147,6 +149,8 @@ function migrateSchema(db) {
       ["name_is_default", "name_is_default INTEGER NOT NULL DEFAULT 1"],
       ["name_base", "name_base TEXT NOT NULL DEFAULT ''"],
       ["name_key", "name_key TEXT NOT NULL DEFAULT ''"],
+      ["last_activity_at", "last_activity_at INTEGER"],
+      ["current_tool", "current_tool TEXT NOT NULL DEFAULT ''"],
     ];
     for (const [column, ddl] of additions) {
       if (!existing.has(column)) db.exec(`ALTER TABLE sessions ADD COLUMN ${ddl}`);
@@ -201,15 +205,24 @@ export function upsertSession(db, session) {
     const alias = sameBase
       ? existing.name
       : allocateSessionName(db, requestedBase, session.session_id);
+    const preserveExistingStatus = Boolean(session.preserve_status) && existing && existing.status !== "offline";
+    const resolvedStatus = preserveExistingStatus ? existing.status : session.status || "idle";
+    const resolvedDetail = preserveExistingStatus ? existing.detail || "" : session.detail || "";
+    const resolvedTool = preserveExistingStatus
+      ? existing.current_tool || ""
+      : session.current_tool !== undefined
+        ? String(session.current_tool || "")
+        : existing?.current_tool || "";
+    const resolvedActivityAt = session.last_activity_at ?? null;
     const stmt = db.prepare(`
       INSERT INTO sessions (
-        session_id, name, name_base, name_key, harness, cwd, room, status, detail, pid, capabilities_json,
+        session_id, name, name_base, name_key, harness, cwd, room, status, detail, current_tool, pid, capabilities_json,
         workspace_type, workspace_target, id_source, pid_source, name_is_default,
-        unread_count, last_seen_at, created_at
+        unread_count, last_activity_at, last_seen_at, created_at
       ) VALUES (
-        @session_id, @name, @name_base, @name_key, @harness, @cwd, @room, @status, @detail, @pid, @capabilities_json,
+        @session_id, @name, @name_base, @name_key, @harness, @cwd, @room, @status, @detail, @current_tool, @pid, @capabilities_json,
         @workspace_type, @workspace_target, @id_source, @pid_source, @name_is_default,
-        @unread_count, @now, @now
+        @unread_count, @last_activity_at, @now, @now
       )
       ON CONFLICT(session_id) DO UPDATE SET
         name = excluded.name,
@@ -221,12 +234,14 @@ export function upsertSession(db, session) {
         room = excluded.room,
         status = excluded.status,
         detail = excluded.detail,
+        current_tool = excluded.current_tool,
         pid = excluded.pid,
         capabilities_json = excluded.capabilities_json,
         workspace_type = CASE WHEN excluded.workspace_type != '' THEN excluded.workspace_type ELSE sessions.workspace_type END,
         workspace_target = CASE WHEN excluded.workspace_target != '' THEN excluded.workspace_target ELSE sessions.workspace_target END,
         id_source = CASE WHEN excluded.id_source != '' THEN excluded.id_source ELSE sessions.id_source END,
         pid_source = CASE WHEN excluded.pid_source != '' THEN excluded.pid_source ELSE sessions.pid_source END,
+        last_activity_at = CASE WHEN excluded.last_activity_at IS NOT NULL THEN excluded.last_activity_at ELSE sessions.last_activity_at END,
         last_seen_at = excluded.last_seen_at
     `);
     stmt.run({
@@ -238,8 +253,9 @@ export function upsertSession(db, session) {
       harness: session.harness,
       cwd: session.cwd,
       room: session.room || "global",
-      status: session.status || "idle",
-      detail: session.detail || "",
+      status: resolvedStatus,
+      detail: resolvedDetail,
+      current_tool: resolvedTool,
       pid: session.pid ?? process.pid,
       capabilities_json: JSON.stringify(session.capabilities || []),
       workspace_type: session.workspace_type || "",
@@ -247,6 +263,7 @@ export function upsertSession(db, session) {
       id_source: session.id_source || "",
       pid_source: session.pid_source || "",
       unread_count: session.unread_count ?? 0,
+      last_activity_at: resolvedActivityAt,
       now,
     });
     db.exec("COMMIT");
@@ -347,6 +364,7 @@ export function listSessions(db, {
       name_base: s.name_base || s.name,
       alive: check.live,
       liveness_source: check.source,
+      last_activity_sec: s.last_activity_at != null ? Math.max(0, Math.floor((now - s.last_activity_at) / 1000)) : null,
     });
   }
   return result;
@@ -403,7 +421,31 @@ export function setSessionName(db, sessionId, name, isDefault) {
   }
 }
 
-export function updateSessionStatus(db, sessionId, status, detail = "") {
+export function updateSessionActivity(db, sessionId, { status, detail, currentTool, lastActivityAt } = {}) {
+  const existing = getSession(db, sessionId);
+  if (!existing) return null;
+  const now = Date.now();
+  const activityTs = lastActivityAt ?? now;
+  const nextStatus = status ?? existing.status;
+  const nextDetail = detail !== undefined ? String(detail) : existing.detail;
+  const nextTool =
+    currentTool !== undefined
+      ? String(currentTool || "")
+      : nextStatus === "tool" && detail !== undefined
+        ? String(detail || "")
+        : nextStatus === "idle"
+          ? ""
+          : existing.current_tool || "";
+  db.prepare(
+    "UPDATE sessions SET status = ?, detail = ?, current_tool = ?, last_activity_at = ?, last_seen_at = ? WHERE session_id = ?"
+  ).run(nextStatus, nextDetail, nextTool, activityTs, now, existing.session_id);
+  return getSession(db, existing.session_id);
+}
+
+export function updateSessionStatus(db, sessionId, status, detail = "", { currentTool, touchActivity = true } = {}) {
+  if (touchActivity !== false) {
+    return updateSessionActivity(db, sessionId, { status, detail, currentTool });
+  }
   const now = Date.now();
   db.prepare("UPDATE sessions SET status = ?, detail = ?, last_seen_at = ? WHERE session_id = ?").run(
     status,
@@ -727,6 +769,8 @@ function hydrateSession(row) {
     ...row,
     capabilities: safeJsonParse(row.capabilities_json, []),
     name_is_default: row.name_is_default === undefined ? true : Boolean(row.name_is_default),
+    last_activity_at: row.last_activity_at ?? null,
+    current_tool: row.current_tool || "",
   };
 }
 

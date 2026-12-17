@@ -146,14 +146,14 @@ test("CLI hail install & uninstall for codex preserves existing hooks and suppor
     const dryInstall = JSON.parse(runCli(home, ["install", "codex", "--dry-run", "--json"]));
     assert.equal(dryInstall.id, "codex");
     assert.equal(dryInstall.dryRun, true);
-    assert.deepEqual(dryInstall.hooks_added, ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"]);
+    assert.deepEqual(dryInstall.hooks_added, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]);
     assert.equal(dryInstall.backup, "");
     assert.deepEqual(JSON.parse(fs.readFileSync(hooksPath, "utf8")), existing);
 
     const installed = JSON.parse(runCli(home, ["install", "codex", "--json"]));
     assert.equal(installed.installed, true);
     assert.equal(installed.dryRun, false);
-    assert.deepEqual(installed.hooks_added, ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"]);
+    assert.deepEqual(installed.hooks_added, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]);
     assert.ok(installed.backup && fs.existsSync(installed.backup));
 
     const afterInstall = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
@@ -164,13 +164,13 @@ test("CLI hail install & uninstall for codex preserves existing hooks and suppor
     const dryUninstall = JSON.parse(runCli(home, ["uninstall", "codex", "--dry-run", "--json"]));
     assert.equal(dryUninstall.uninstalled, true);
     assert.equal(dryUninstall.dryRun, true);
-    assert.deepEqual(dryUninstall.hooks_removed, ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"]);
+    assert.deepEqual(dryUninstall.hooks_removed, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]);
     assert.equal(JSON.parse(fs.readFileSync(hooksPath, "utf8")).hooks.Stop.length, 1);
 
     const uninstalled = JSON.parse(runCli(home, ["uninstall", "codex", "--json"]));
     assert.equal(uninstalled.uninstalled, true);
     assert.equal(uninstalled.dryRun, false);
-    assert.deepEqual(uninstalled.hooks_removed, ["SessionStart", "UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"]);
+    assert.deepEqual(uninstalled.hooks_removed, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]);
     assert.ok(uninstalled.backup && fs.existsSync(uninstalled.backup));
 
     const afterUninstall = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
@@ -206,7 +206,7 @@ test("CLI hail install & uninstall for claude / claude-code preserves existing s
     const dryInstall = JSON.parse(runCli(home, ["install", "claude", "--dry-run", "--json"]));
     assert.equal(dryInstall.id, "claude-code");
     assert.equal(dryInstall.dryRun, true);
-    assert.deepEqual(dryInstall.hooks_added, ["SessionStart", "PostToolUse", "Stop", "SessionEnd"]);
+    assert.deepEqual(dryInstall.hooks_added, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]);
     assert.equal(fs.existsSync(skillPath), false);
     assert.deepEqual(JSON.parse(fs.readFileSync(settingsPath, "utf8")), existing);
 
@@ -214,7 +214,7 @@ test("CLI hail install & uninstall for claude / claude-code preserves existing s
     assert.equal(installed.id, "claude-code");
     assert.equal(installed.installed, true);
     assert.equal(fs.existsSync(skillPath), true);
-    assert.deepEqual(installed.hooks_added, ["SessionStart", "PostToolUse", "Stop", "SessionEnd"]);
+    assert.deepEqual(installed.hooks_added, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]);
     assert.ok(installed.backup && fs.existsSync(installed.backup));
 
     const afterInstall = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
@@ -226,13 +226,13 @@ test("CLI hail install & uninstall for claude / claude-code preserves existing s
     assert.equal(dryUninstall.uninstalled, true);
     assert.equal(dryUninstall.dryRun, true);
     assert.equal(dryUninstall.skill_removed, true);
-    assert.deepEqual(dryUninstall.hooks_removed, ["SessionStart", "PostToolUse", "Stop", "SessionEnd"]);
+    assert.deepEqual(dryUninstall.hooks_removed, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]);
     assert.equal(fs.existsSync(skillPath), true);
 
     const uninstalled = JSON.parse(runCli(home, ["uninstall", "claude", "--json"]));
     assert.equal(uninstalled.uninstalled, true);
     assert.equal(uninstalled.skill_removed, true);
-    assert.deepEqual(uninstalled.hooks_removed, ["SessionStart", "PostToolUse", "Stop", "SessionEnd"]);
+    assert.deepEqual(uninstalled.hooks_removed, ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]);
     assert.equal(fs.existsSync(skillPath), false);
     assert.equal(fs.existsSync(skillDir), false);
 

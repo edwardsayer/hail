@@ -175,6 +175,115 @@ export function writeOscTitle(title, stream = process.stderr) {
   return false;
 }
 
+function truncatePreview(text, maxChars = 500) {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars - 1)}…`;
+}
+
+export function resolveOrcaLiveTerminalHandle(terminalListRaw, target) {
+  if (!target) return "";
+  try {
+    const data = JSON.parse(terminalListRaw);
+    if (!data?.ok || !data?.result || data.result.truncated) return "";
+    const terminals = Array.isArray(data.result.terminals) ? data.result.terminals : [];
+    const connected = terminals.filter((t) => t && t.connected !== false && typeof t.handle === "string" && t.handle);
+    const targetStr = String(target).trim();
+    const tabPrefix = targetStr.includes(":") ? targetStr.slice(0, targetStr.indexOf(":")) : "";
+    const match =
+      connected.find((t) => t.paneKey && t.paneKey === targetStr) ||
+      connected.find((t) => t.tabId && t.tabId === targetStr) ||
+      (tabPrefix ? connected.find((t) => t.tabId && t.tabId === tabPrefix) : null) ||
+      connected.find((t) => t.handle === targetStr);
+    return match?.handle || "";
+  } catch {
+    return "";
+  }
+}
+
+export function parseOrcaTerminalReadOutput(raw, maxLines = 40) {
+  const limit = Math.max(1, Number(maxLines) || 40);
+  try {
+    const data = JSON.parse(raw);
+    const term = data?.result?.terminal || data?.terminal;
+    if (!data?.ok || !term || typeof term !== "object") {
+      return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "invalid orca terminal read payload" };
+    }
+    const userDraftPresent = typeof term.draft === "string" ? term.draft.trim().length > 0 : Boolean(term.draft);
+    const tail = Array.isArray(term.tail) ? term.tail.map((l) => String(l ?? "")) : [];
+    const truncated = Boolean(term.truncated || term.limited || tail.length > limit);
+    return {
+      ok: true,
+      source: "screen",
+      lines: tail.slice(-limit),
+      truncated,
+      user_draft_present: userDraftPresent,
+      status: typeof term.status === "string" ? term.status : "",
+      screen_source: typeof term.source === "string" ? term.source : "screen",
+    };
+  } catch {
+    return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "invalid JSON from orca terminal read" };
+  }
+}
+
+export function parseOrcaAgentReadOutput(raw, maxEntries = 20) {
+  const limit = Math.max(1, Number(maxEntries) || 20);
+  try {
+    const data = JSON.parse(raw);
+    if (!data?.ok) {
+      return { ok: false, source: "unavailable", entries: [], lines: [], truncated: false, reason: "orca agent read returned ok=false" };
+    }
+    const result = data.result;
+    const rawItems = Array.isArray(result?.entries)
+      ? result.entries
+      : Array.isArray(result?.messages)
+        ? result.messages
+        : Array.isArray(result?.items)
+          ? result.items
+          : Array.isArray(result)
+            ? result
+            : [];
+    const normalized = rawItems.map((item) => {
+      const role = String(item?.role || item?.author || item?.kind || "assistant");
+      const type = String(item?.type || (item?.tool || item?.toolName ? "tool" : "message"));
+      const tool = String(item?.tool || item?.toolName || item?.name || "");
+      const textVal =
+        typeof item?.text === "string"
+          ? item.text
+          : typeof item?.content === "string"
+            ? item.content
+            : typeof item?.summary === "string"
+              ? item.summary
+              : item?.content != null
+                ? JSON.stringify(item.content)
+                : "";
+      return {
+        role,
+        type,
+        summary: truncatePreview(textVal, 500),
+        tool,
+        status: String(item?.status || ""),
+        at: item?.at || item?.timestamp || item?.createdAt || null,
+      };
+    });
+    const entries = normalized.slice(-limit);
+    const lines = entries.map((e) => {
+      const prefix = e.tool ? `[${e.role}:${e.tool}]` : `[${e.role}]`;
+      return `${prefix} ${e.summary}`.trim();
+    });
+    return {
+      ok: true,
+      source: "agent-read",
+      entries,
+      lines,
+      truncated: Boolean(result?.truncated || rawItems.length > limit),
+      status: String(result?.state || result?.status || ""),
+    };
+  } catch {
+    return { ok: false, source: "unavailable", entries: [], lines: [], truncated: false, reason: "invalid JSON from orca agent read" };
+  }
+}
+
 export const orcaWorkspaceAdapter = {
   id: "orca",
   supportsDraftWait: false,
@@ -196,6 +305,68 @@ export const orcaWorkspaceAdapter = {
   },
   async setBadge(session, unread, opts) {
     return this.syncTitle(session, { ...opts, unread });
+  },
+  async readScreen(session, { lines = 40, limit = 20, exec = execFileSync, binary, env = process.env } = {}) {
+    if (env !== process.env && exec === execFileSync && binary === undefined) {
+      return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "synthetic env disabled orca spawn" };
+    }
+    const orcaBin = binary !== undefined ? binary : resolveOrcaBinary(env);
+    if (!orcaBin) {
+      return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "orca binary not found" };
+    }
+    const run = (args) =>
+      exec(orcaBin, args, {
+        encoding: "utf8",
+        timeout: ORCA_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: ORCA_MAX_BUFFER,
+        env,
+      });
+
+    const rawTarget = String(session?.workspace_target || "").trim();
+    const rawSessionId = String(session?.session_id || "").trim();
+    const isChat =
+      session?.id_source === "env:ORCA_AGENT_SESSION_ID" ||
+      rawTarget.startsWith("orca_session_id:") ||
+      rawSessionId.startsWith("orca_session_id:");
+
+    if (isChat) {
+      const chatId = rawTarget || rawSessionId;
+      if (!chatId) {
+        return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "orca chat session id missing" };
+      }
+      const chatArg = chatId.startsWith("orca_session_id:") ? chatId : `orca_session_id:${chatId}`;
+      try {
+        const out = run(["agent", "read", chatArg, "--limit", String(Math.max(1, Number(limit) || 20)), "--json"]);
+        return parseOrcaAgentReadOutput(out, limit);
+      } catch (err) {
+        return { ok: false, source: "unavailable", lines: [], truncated: false, reason: err?.message || "orca agent read failed" };
+      }
+    }
+
+    if (!rawTarget) {
+      return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "orca workspace_target missing" };
+    }
+    try {
+      const listOut = run(["terminal", "list", "--include-visual-layouts", "--json"]);
+      const handle = resolveOrcaLiveTerminalHandle(listOut, rawTarget);
+      if (!handle) {
+        return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "orca terminal handle not connected or not found" };
+      }
+      const readOut = run([
+        "terminal",
+        "read",
+        "--terminal",
+        handle,
+        "--screen",
+        "--limit",
+        String(Math.max(1, Number(lines) || 40)),
+        "--json",
+      ]);
+      return parseOrcaTerminalReadOutput(readOut, lines);
+    } catch (err) {
+      return { ok: false, source: "unavailable", lines: [], truncated: false, reason: err?.message || "orca terminal read failed" };
+    }
   },
 };
 

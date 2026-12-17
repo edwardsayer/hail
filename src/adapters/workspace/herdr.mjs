@@ -39,6 +39,38 @@ export function formatTabTitle(name, status = "idle", unread = 0) {
   return `${prefix}${name} [${status}]`;
 }
 
+export function parseHerdrReadOutput(raw, maxLines = 40) {
+  const limit = Math.max(1, Number(maxLines) || 40);
+  const normalizeLines = (val) => {
+    if (Array.isArray(val)) return val.map((l) => String(l ?? ""));
+    if (typeof val === "string") return val.split(/\r?\n/);
+    return [];
+  };
+  let allLines = [];
+  let reportedTruncated = false;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      reportedTruncated = Boolean(parsed.truncated || parsed.limited);
+      if (Array.isArray(parsed.lines)) {
+        allLines = normalizeLines(parsed.lines);
+      } else if (parsed.history !== undefined || parsed.screen !== undefined) {
+        allLines = [...normalizeLines(parsed.history), ...normalizeLines(parsed.screen)];
+      } else {
+        allLines = normalizeLines(parsed.text ?? parsed.content ?? parsed.output ?? "");
+      }
+    }
+  } catch {
+    allLines = String(raw || "").split(/\r?\n/);
+  }
+  while (allLines.length > 0 && allLines[allLines.length - 1] === "") {
+    allLines.pop();
+  }
+  const truncated = reportedTruncated || allLines.length > limit;
+  const lines = allLines.slice(-limit);
+  return { lines, truncated };
+}
+
 export const herdrWorkspaceAdapter = {
   id: "herdr",
   supportsDraftWait: true,
@@ -78,6 +110,35 @@ export const herdrWorkspaceAdapter = {
         if (!err) resolve({ status: "woken", detail: `herdr hc send (${session.workspace_target})` });
         else resolve({ status: "queued", detail: `herdr hc send fallback (${err.code || err.message})` });
       });
+    });
+  },
+  async readScreen(session, { lines = 40, exec = execFile, env = process.env } = {}) {
+    if (!session?.workspace_target) {
+      return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "herdr workspace_target missing" };
+    }
+    if (env !== process.env && exec === execFile) {
+      return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "synthetic env disabled hc spawn" };
+    }
+    return new Promise((resolve) => {
+      exec(
+        "hc",
+        ["read", session.workspace_target, "--lines", String(Math.max(1, Number(lines) || 40)), "--json"],
+        { windowsHide: true, timeout: 2000, maxBuffer: 1024 * 1024 },
+        (err, stdout = "", stderr = "") => {
+          if (err) {
+            resolve({
+              ok: false,
+              source: "unavailable",
+              lines: [],
+              truncated: false,
+              reason: String(stderr || err.message || "hc read failed").trim(),
+            });
+            return;
+          }
+          const parsed = parseHerdrReadOutput(stdout, lines);
+          resolve({ ok: true, source: "screen", lines: parsed.lines, truncated: parsed.truncated });
+        }
+      );
     });
   },
 };

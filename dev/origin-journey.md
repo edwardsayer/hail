@@ -1,6 +1,6 @@
 # `hail` 專案緣起與架構演進歷程
 
-最後更新：2026-12-15  
+最後更新：2026-12-17  
 主討論來源：Antigravity 對話 `71221ae4-8ccb-4f3c-b254-1bcf41b0355f`（2026-11-14 ～ 2026-12-15，工作目錄 `D:\GitDev\agent-coder`），並彙整獨立建倉後 `D:\GitDev\hail`（12/02 ～ 12/08）之架構實作與 PoC 紀錄。
 
 ---
@@ -83,4 +83,5 @@
   - `dev/adapters-status.md`：各 harness／workspace adapter 實作現況、喚醒能力與已知缺口
   - `dev/backlog.md`：Squad 三項 CLI 改進落實摘要與 Codex CLI `codex queue` PoC 驗收紀錄
   - Wave 1 契約定型與診斷基線落地（2026-12-16）：區分 `inline` 與 `pointer` 門鈴邊界（`--delivery` / `hail read [--peek]`）、建立 `accepted_at` / `fetched_at` 多階段回條與唯讀 `hail msg <id>`、補齊嚴格唯讀 `hail whoami --json` 與 `who --json`（`name_base` / `alive` / `liveness_source`）及 `--json` 結構化錯誤，並新增 `hail doctor` 檢查 SQLite 健康、hook/bridge 版本漂移與在線 Session 可達性。
-- 驗證基線：`node --test test/*.test.mjs`（6 支測試檔，63/63 通過）
+  - Wave 2 真實活性分離與跨宿主唯讀觀測（2026-12-17）：分離 `last_seen_at` 心跳與 `last_activity_at`／`current_tool`（由 `pi` bridge、hooks 與 `acp-host` 同步），並落地跨 Harness 32KB 反向 `readTranscript()`、`herdr`/`orca` `readScreen()`（過濾 `draft`）及 `<hail-peek>` 唯讀防注入 `hail peek` CLI。
+- 驗證基線：`node --test test/*.test.mjs`（7 支測試檔，68/68 通過）

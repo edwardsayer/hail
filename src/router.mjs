@@ -25,6 +25,7 @@ import {
   tailMessages,
   unregisterSession,
   updateDeliveryStatus,
+  updateSessionActivity,
   updateSessionStatus,
   upsertSession,
 } from "./store.mjs";
@@ -541,8 +542,8 @@ export async function watchInbox(
   { once = true, intervalMs = 250, timeoutMs = 0, signal } = {}
 ) {
   const start = Date.now();
-  // Ensure session is marked idle while watching
-  const session = upsertSession(store.db, { ...identity, status: "idle" });
+  // Preserve active status/tool/last_activity_at across periodic watcher heartbeats
+  const session = upsertSession(store.db, { ...identity, status: "idle", preserve_status: true });
 
   while (!signal?.aborted) {
     const msgs = drainInbox(store, session, { markRead: true });
@@ -562,6 +563,10 @@ export function getTail(store, { limit = 20, room } = {}) {
   return tailMessages(store.db, { limit, room });
 }
 
-export function setAgentStatus(store, sessionId, status, detail = "") {
-  return updateSessionStatus(store.db, sessionId, status, detail);
+export function recordSessionActivity(store, sessionId, opts = {}) {
+  return updateSessionActivity(store.db, sessionId, opts);
+}
+
+export function setAgentStatus(store, sessionId, status, detail = "", opts = {}) {
+  return updateSessionStatus(store.db, sessionId, status, detail, opts);
 }

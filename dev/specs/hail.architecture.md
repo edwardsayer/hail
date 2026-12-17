@@ -285,7 +285,8 @@ sequenceDiagram
   - pid 掃描成本：Windows `Get-CimInstance` 約 0.8 秒，因此 (a) bridge 於 `~/.hail/hosts/<session>.json` 公布真實 PID（`pid_source=host-file:*`），(b) 掃描結果寫入 tmpdir 快取（命中 10 分鐘／未命中 60 秒）。
   - CLI 慣例：`reg`／`unreg` 為短名，`register`／`unregister` 保留相容；`reg --force` 先刪除當前 session row 再重建（疑難排解用），一般改名改用 `reg --reset-name`。
   - Herdr tab 查詢有 2 秒 timeout 與 graceful fallback（回到 `HC_TERMINAL_ID`）；合成 env（測試）不會 spawn `hc`。
-- **待實作驗證**：Orca Terminal / T3 Code 的具體 Tab 命名 API 與跨機 `connect` 斷線重連細節，將於後續實作 stage 驗證後回填此節。
+- **2026-12-17（Wave 2 `core.peer-inspection-activity`）**：在 `store.mjs` 分離心跳 `last_seen_at` 與真實工作活動 `last_activity_at`／`current_tool`，並由 `pi` bridge、各家 hooks 與 `acp-host`（`reportHostActivity`／`reportAcpEvent`）同步；補齊 `herdr`/`orca` `readScreen()`（嚴格過濾 Orca `draft`）、4 家 Harness 32KB 反向尾讀 `readTranscript()`（`src/transcript.mjs`），以及嚴格唯讀的 `hail peek`（`<hail-peek>` 防注入框架與 `HAIL_PEEK_DISABLE=1`）。
+- **待實作驗證**：T3 Code Adapter（維持 backlog）與跨機 `connect` 斷線重連細節，將於後續實作 stage 驗證後回填此節。
 
 ---
 
