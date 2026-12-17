@@ -28,9 +28,9 @@ history:
 ## 2. Stage 清單
 | stage | 說明 |
 |---|---|
-| `webui.architecture-and-prototype` | WebUI 遙測契約規格（`dev/specs/webui.dashboard.md`）與互動式 HTML 原型設計（含使用者審查關卡） |
-| `webui.local-dashboard-mvp` | 本機唯讀 WebUI Server（`hail ui`）實作：部署狀態、本機拓蹼與訊息回條追蹤 |
-| `webui.federated-topology-monitor` | 擴充遠端 `ssh`/`via`、Cloud Relay Hub 游標與 Cloudbots 狀態監控視圖 |
+| `webui.architecture-and-prototype` | （已歸檔，Prototype v2 rev `65bc398b8f54` 已核准）WebUI 遙測契約規格（`dev/specs/webui.dashboard.md`）與互動式 HTML 原型設計 |
+| `webui.local-dashboard-mvp` | （2026-12-17 已完成並歸檔，master merge `2b77378`）本機唯讀 WebUI Server（`hail ui`）：部署狀態、本機拓蹼與訊息回條追蹤 |
+| `webui.federated-topology-monitor` | （2026-12-17 已完成並歸檔，master merge `64d237c`）擴充遠端 `ssh`/`via`/`mcp`、Cloud Relay Hub 游標與 Cloudbots 狀態監控視圖；八階回條時間軸 |
 
 ## 限制
 - **嚴格唯讀與零專案污染**：WebUI 僅作為本機／使用者層級觀測面板，不得對 `hail.db` 做隱式寫入或修改目標專案設定；API 嚴禁洩漏 `ANTIGRAVITY_CSRF_TOKEN`、Webhook HMAC Secret 或完整高敏訊息原文（預設僅顯示 metadata／受控摘要）。

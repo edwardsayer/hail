@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import fs from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
@@ -47,6 +48,8 @@ import { formatPeekOutput, peekSession } from "../src/peek.mjs";
 import { addMachine, getLocalMachineName, getMachine, listMachines, parseRemoteTarget, removeMachine } from "../src/remote/machines.mjs";
 import { runConnectServer, startRemoteRelay } from "../src/remote/connect.mjs";
 import { createTransportRegistry } from "../src/adapters/transport/registry.mjs";
+import { startHubServer } from "../src/hub/server.mjs";
+import { startCli2McpServer } from "../src/hub/cli2mcp.mjs";
 import {
   dispatchMessage,
   drainInbox,
@@ -71,6 +74,7 @@ import {
   toContextHookOutput,
 } from "../src/hooks.mjs";
 import { resolveRewakeDir, shouldSkipClaudeRewake, supersedeWaiter, waitForRewake } from "../src/rewake.mjs";
+import { createWebUiServer } from "../src/webui/server.mjs";
 
 const HELP_TEXT = `hail - Decentralized user-level CLI walkie-talkie
 
@@ -106,8 +110,13 @@ Commands:
   connect                  Start stdio NDJSON relay server or connect to peer
   transports               List transport adapters (list)
   webhook                  Manage HTTP Webhook Bot nodes (add | ls | rm | serve)
+  hub                      Always-on cloud relay Hub (serve: MCP 2026-07-28 /mcp + /webhooks)
+  cli2mcp                  Thin edge MCP server bridging the local hail store (serve)
                            add: --url <endpoint> --hmac-secret-env <ENV> [--callback-url <url>]
                            serve: loopback callback endpoint (--port 8787 --host 127.0.0.1)
+  ui                       Start the read-only local dashboard (Node HTTP + SSE)
+                           --port <n> (default 4245) --host <127.0.0.1|localhost|::1>
+                           --interval <500-5000 ms> (default 1000) --open
   room                     Manage room ACL / sensitivity policies (set | get | ls)
                            set: <room> [--restricted] [--label <tag>]
   schedule                 Daemonless scoped callbacks & PTY macros (add | ls | rm)
@@ -157,6 +166,8 @@ Global Options:
   --timeout-ms <ms>        With webhook add: HTTP timeout (default 10000)
   --host <addr>            With webhook serve: bind address (default 127.0.0.1)
   --port <n>               With webhook serve: listen port (default 8787)
+  --db <path>              With hub serve: SQLite path (default <home>/hub.db)
+  --ttl-ms <ms>            With hub serve: message TTL in ms (default 7 days)
   --if-idle                With send/schedule: defer until target is idle (and no user draft)
   --in <duration>          With schedule add: one-shot delay (e.g. 10s, 15m, 1h30m)
   --every <duration>       With schedule add: repeating interval (e.g. 5m, 1h)
@@ -277,6 +288,10 @@ async function main() {
       "timeout-ms": { type: "string" },
       host: { type: "string" },
       port: { type: "string" },
+      interval: { type: "string" },
+      open: { type: "boolean", default: false },
+      db: { type: "string" },
+      "ttl-ms": { type: "string" },
       subscribe: { type: "string" },
       peer: { type: "string" },
       as: { type: "string" },
@@ -322,6 +337,41 @@ async function main() {
   const workspaceRegistry = createWorkspaceRegistry();
   const registry = createHarnessRegistry();
   registry._workspaceRegistry = workspaceRegistry;
+
+  if (cmd === "ui") {
+    const port = values.port === undefined ? 4245 : Number(values.port);
+    const intervalMs = values.interval === undefined ? 1000 : Number(values.interval);
+    let app;
+    try {
+      app = createWebUiServer({
+        explicitHome: values.home,
+        env: process.env,
+        workspaceRegistry,
+        harnessRegistry: registry,
+        host: values.host || "127.0.0.1",
+        port,
+        intervalMs,
+      });
+    } catch (error) {
+      if (error?.code === "invalid_args") {
+        console.error(error.message);
+        process.exit(2);
+      }
+      throw error;
+    }
+    const listening = await app.listen();
+    const info = { url: listening.url, host: listening.host, port: listening.port, read_only: true };
+    output(info, values.json, (r) => `hail ui listening at ${r.url} (read-only; loopback only; Ctrl+C to stop)`);
+    if (values.open) openWebUiBrowser(listening.url);
+    await new Promise((resolve) => {
+      const stop = () => {
+        app.close().then(resolve, resolve);
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+    return;
+  }
 
   if (cmd === "install" || cmd === "uninstall") {
     const targetId = positionals[1];
@@ -501,6 +551,58 @@ async function main() {
       return;
     }
     throw new Error(`Unknown webhook subcommand: ${sub}`);
+  }
+
+  if (cmd === "hub") {
+    const sub = positionals[1] || "serve";
+    if (sub === "serve") {
+      const hub = await startHubServer({
+        explicitHome: values.home,
+        dbPath: values.db,
+        host: values.host || "127.0.0.1",
+        port: values.port !== undefined ? Number(values.port) : 8787,
+        ttlMs: values["ttl-ms"] !== undefined ? Number(values["ttl-ms"]) : undefined,
+      });
+      output(
+        { url: hub.url, host: hub.host, port: hub.port, db_path: hub.dbPath },
+        values.json,
+        (info) => `hail-hub listening on ${info.url} (db=${info.db_path}; Ctrl+C to stop)`
+      );
+      await new Promise((resolve) => {
+        const stop = () => {
+          hub.close().then(resolve);
+        };
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+      });
+      return;
+    }
+    throw new Error(`Unknown hub subcommand: ${sub}`);
+  }
+
+  if (cmd === "cli2mcp") {
+    const sub = positionals[1] || "serve";
+    if (sub === "serve") {
+      const edge = await startCli2McpServer({
+        explicitHome: values.home,
+        host: values.host || "127.0.0.1",
+        port: values.port !== undefined ? Number(values.port) : 8788,
+      });
+      output(
+        { url: edge.url, host: edge.host, port: edge.port },
+        values.json,
+        (info) => `hail-cli2mcp listening on ${info.url} (Ctrl+C to stop)`
+      );
+      await new Promise((resolve) => {
+        const stop = () => {
+          edge.close().then(resolve);
+        };
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+      });
+      return;
+    }
+    throw new Error(`Unknown cli2mcp subcommand: ${sub}`);
   }
 
   if (cmd === "connect") {
@@ -1306,6 +1408,14 @@ async function main() {
   } finally {
     store.close();
   }
+}
+
+function openWebUiBrowser(url) {
+  const command = process.platform === "win32" ? "cmd.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+  const args = process.platform === "win32" ? ["/d", "/s", "/c", "start", "", url] : [url];
+  const child = spawn(command, args, { stdio: "ignore", windowsHide: true });
+  child.on("error", () => {});
+  child.unref();
 }
 
 async function readMessageBody(file, bodyArgs) {
