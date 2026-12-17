@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from "node:path";
 import fs from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
@@ -73,6 +74,7 @@ import {
   toContextHookOutput,
 } from "../src/hooks.mjs";
 import { resolveRewakeDir, shouldSkipClaudeRewake, supersedeWaiter, waitForRewake } from "../src/rewake.mjs";
+import { createWebUiServer } from "../src/webui/server.mjs";
 
 const HELP_TEXT = `hail - Decentralized user-level CLI walkie-talkie
 
@@ -112,6 +114,9 @@ Commands:
   cli2mcp                  Thin edge MCP server bridging the local hail store (serve)
                            add: --url <endpoint> --hmac-secret-env <ENV> [--callback-url <url>]
                            serve: loopback callback endpoint (--port 8787 --host 127.0.0.1)
+  ui                       Start the read-only local dashboard (Node HTTP + SSE)
+                           --port <n> (default 4245) --host <127.0.0.1|localhost|::1>
+                           --interval <500-5000 ms> (default 1000) --open
   room                     Manage room ACL / sensitivity policies (set | get | ls)
                            set: <room> [--restricted] [--label <tag>]
   schedule                 Daemonless scoped callbacks & PTY macros (add | ls | rm)
@@ -283,6 +288,8 @@ async function main() {
       "timeout-ms": { type: "string" },
       host: { type: "string" },
       port: { type: "string" },
+      interval: { type: "string" },
+      open: { type: "boolean", default: false },
       db: { type: "string" },
       "ttl-ms": { type: "string" },
       subscribe: { type: "string" },
@@ -330,6 +337,41 @@ async function main() {
   const workspaceRegistry = createWorkspaceRegistry();
   const registry = createHarnessRegistry();
   registry._workspaceRegistry = workspaceRegistry;
+
+  if (cmd === "ui") {
+    const port = values.port === undefined ? 4245 : Number(values.port);
+    const intervalMs = values.interval === undefined ? 1000 : Number(values.interval);
+    let app;
+    try {
+      app = createWebUiServer({
+        explicitHome: values.home,
+        env: process.env,
+        workspaceRegistry,
+        harnessRegistry: registry,
+        host: values.host || "127.0.0.1",
+        port,
+        intervalMs,
+      });
+    } catch (error) {
+      if (error?.code === "invalid_args") {
+        console.error(error.message);
+        process.exit(2);
+      }
+      throw error;
+    }
+    const listening = await app.listen();
+    const info = { url: listening.url, host: listening.host, port: listening.port, read_only: true };
+    output(info, values.json, (r) => `hail ui listening at ${r.url} (read-only; loopback only; Ctrl+C to stop)`);
+    if (values.open) openWebUiBrowser(listening.url);
+    await new Promise((resolve) => {
+      const stop = () => {
+        app.close().then(resolve, resolve);
+      };
+      process.once("SIGINT", stop);
+      process.once("SIGTERM", stop);
+    });
+    return;
+  }
 
   if (cmd === "install" || cmd === "uninstall") {
     const targetId = positionals[1];
@@ -1366,6 +1408,14 @@ async function main() {
   } finally {
     store.close();
   }
+}
+
+function openWebUiBrowser(url) {
+  const command = process.platform === "win32" ? "cmd.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+  const args = process.platform === "win32" ? ["/d", "/s", "/c", "start", "", url] : [url];
+  const child = spawn(command, args, { stdio: "ignore", windowsHide: true });
+  child.on("error", () => {});
+  child.unref();
 }
 
 async function readMessageBody(file, bodyArgs) {
