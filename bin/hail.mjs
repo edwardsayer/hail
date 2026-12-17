@@ -333,15 +333,24 @@ async function main() {
   if (cmd === "ui") {
     const port = values.port === undefined ? 4245 : Number(values.port);
     const intervalMs = values.interval === undefined ? 1000 : Number(values.interval);
-    const app = createWebUiServer({
-      explicitHome: values.home,
-      env: process.env,
-      workspaceRegistry,
-      harnessRegistry: registry,
-      host: values.host || "127.0.0.1",
-      port,
-      intervalMs,
-    });
+    let app;
+    try {
+      app = createWebUiServer({
+        explicitHome: values.home,
+        env: process.env,
+        workspaceRegistry,
+        harnessRegistry: registry,
+        host: values.host || "127.0.0.1",
+        port,
+        intervalMs,
+      });
+    } catch (error) {
+      if (error?.code === "invalid_args") {
+        console.error(error.message);
+        process.exit(2);
+      }
+      throw error;
+    }
     const listening = await app.listen();
     const info = { url: listening.url, host: listening.host, port: listening.port, read_only: true };
     output(info, values.json, (r) => `hail ui listening at ${r.url} (read-only; loopback only; Ctrl+C to stop)`);

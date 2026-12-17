@@ -48,6 +48,8 @@ function App() {
 
   useEffect(() => {
     let mounted = true;
+    let retryTimer = null;
+    const latestStream = { deployment: null, topology: null, messages: null, loopGuard: null };
     const applyInitial = async () => {
       try {
         const [health, deployment, topology, messages, loopGuard, schedules, relays] = await Promise.all([
@@ -60,15 +62,29 @@ function App() {
           getJson("/api/v1/relays"),
         ]);
         if (!mounted) return;
-        setData({ health, deployment, topology, messages, loopGuard, schedules, relays });
+        setData({
+          health,
+          deployment: latestStream.deployment ?? deployment,
+          topology: latestStream.topology ?? topology,
+          messages: latestStream.messages ?? messages,
+          loopGuard: latestStream.loopGuard ?? loopGuard,
+          schedules,
+          relays,
+        });
         setError("");
       } catch (err) {
-        if (mounted) setError(err?.message || "無法載入唯讀儀表板資料。");
+        if (!mounted) return;
+        setError(err?.message || "無法載入唯讀儀表板資料，稍後重試。");
+        retryTimer = setTimeout(() => void applyInitial(), 2000);
       }
     };
     void applyInitial();
 
     const source = new EventSource("/api/v1/stream");
+    const merge = (channel, value) => {
+      latestStream[channel] = value;
+      if (mounted) setData((current) => current ? { ...current, [channel]: value } : current);
+    };
     source.addEventListener("hello", () => {
       if (mounted) setConnection("connected");
     });
@@ -80,32 +96,28 @@ function App() {
     };
     source.addEventListener("deployment", (event) => {
       try {
-        const deployment = JSON.parse(event.data);
-        if (mounted) setData((current) => current ? { ...current, deployment } : current);
+        merge("deployment", JSON.parse(event.data));
       } catch {
         if (mounted) setError("部署狀態事件格式錯誤。");
       }
     });
     source.addEventListener("topology", (event) => {
       try {
-        const topology = JSON.parse(event.data);
-        if (mounted) setData((current) => current ? { ...current, topology } : current);
+        merge("topology", JSON.parse(event.data));
       } catch {
         if (mounted) setError("拓蹼事件格式錯誤。");
       }
     });
     source.addEventListener("messages", (event) => {
       try {
-        const messages = JSON.parse(event.data);
-        if (mounted) setData((current) => current ? { ...current, messages } : current);
+        merge("messages", JSON.parse(event.data));
       } catch {
         if (mounted) setError("訊息事件格式錯誤。");
       }
     });
     source.addEventListener("loop_guard", (event) => {
       try {
-        const loopGuard = JSON.parse(event.data);
-        if (mounted) setData((current) => current ? { ...current, loopGuard } : current);
+        merge("loopGuard", JSON.parse(event.data));
       } catch {
         if (mounted) setError("Loop Guard 事件格式錯誤。");
       }
@@ -113,6 +125,7 @@ function App() {
 
     return () => {
       mounted = false;
+      if (retryTimer) clearTimeout(retryTimer);
       source.close();
     };
   }, []);

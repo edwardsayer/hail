@@ -765,7 +765,7 @@ export function TopologyView({ data }) {
           Cloudbots；Agent 直接歸屬所屬 Workspace，不再交叉穿線
         </p>
       </div>
-      <span class="tag tag-mono" style=${{ marginLeft: "auto" }}>generated_at ${health.generated_at}</span>
+      <span class="tag tag-mono" style=${{ marginLeft: "auto" }}>generated_at ${topology.generated_at}</span>
     </div>
 
     ${

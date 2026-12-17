@@ -2,11 +2,10 @@
 // 此模組只以 openReadOnlyStore() 存取 hail.db；不呼叫任何資料庫寫入函式。
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import { HailError } from "../errors.mjs";
 import { evaluateSessionLiveness, getRoomPolicy, openReadOnlyStore, resolveHomeDir } from "../store.mjs";
 import { getCliVersion, runDoctor } from "../doctor.mjs";
-import { getTail, inspectReceipt } from "../router.mjs";
+import { inspectReceipt } from "../router.mjs";
 import { createHarnessRegistry } from "../adapters/harness/registry.mjs";
 import { createWorkspaceRegistry } from "../adapters/workspace/registry.mjs";
 import { getMachinesPath, listMachines } from "../remote/machines.mjs";
@@ -99,7 +98,7 @@ function normalizeLimit(raw, fallback = DEFAULT_MESSAGE_LIMIT) {
   if (raw === null || raw === undefined || raw === "") return fallback;
   if (!/^\d+$/.test(String(raw))) return null;
   const value = Number(raw);
-  return value >= 1 && value <= MAX_MESSAGE_LIMIT ? value : null;
+  return Math.min(Math.max(value, 1), MAX_MESSAGE_LIMIT);
 }
 
 function roomCanShowBody(db, message) {
@@ -164,7 +163,7 @@ function timelineFor(message) {
   const status = message.delivery_status;
   return [
     { stage: "sent", at: message.created_at, reached: message.created_at !== null },
-    { stage: "queued", at: null, reached: status === "queued" || status === "queued_at_relay" },
+    { stage: "queued", at: status === "queued_at_relay" ? (message.queued_at_relay ?? null) : null, reached: status === "queued" || status === "queued_at_relay" },
     { stage: "accepted_by_transport", at: message.accepted_at, reached: message.accepted_at !== null },
     { stage: "fetched_by_agent", at: message.fetched_at, reached: message.fetched_at !== null },
     { stage: "replied", at: message.replied_at, reached: message.replied_at !== null },
@@ -389,9 +388,9 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvai
     edges,
     sources: {
       sessions: storeExists ? "ok" : "empty",
-      machines: fs.existsSync(machinePath) ? "ok" : storeExists ? "ok" : "empty",
+      machines: remoteHosts.length > 0 ? "ok" : storeExists ? "ok" : "empty",
       relays: relaysAvailable ? "ok" : "unavailable",
-      schedules: "unavailable",
+      schedules: db && hasTable(db, "schedules") ? "ok" : "unavailable",
       cloudbots: "unavailable",
     },
   }, now);
@@ -503,7 +502,12 @@ function wakeMatrix(harnessRegistry, workspaceRegistry) {
   return { harness: harnesses, workspace: workspaces, cells };
 }
 
-export function createWebUiTelemetry({ explicitHome, env = process.env, harnessRegistry, workspaceRegistry } = {}) {
+export function createWebUiTelemetry({
+  explicitHome,
+  env = process.env,
+  harnessRegistry = createHarnessRegistry(),
+  workspaceRegistry = createWorkspaceRegistry(),
+} = {}) {
   const homeDir = resolveHomeDir(explicitHome);
   let doctorCache = null;
   let doctorCachedAt = 0;
@@ -596,13 +600,7 @@ export function createWebUiTelemetry({ explicitHome, env = process.env, harnessR
         params.push(...statuses);
       }
       const predicate = where.length ? `WHERE ${where.join(" AND ")}` : "";
-      let rows;
-      if (!where.length) {
-        // 讓 tail 的既有讀取語意成為預設列表來源；它只做 SELECT。
-        rows = getTail({ db, homeDir }, { limit }).reverse();
-      } else {
-        rows = db.prepare(`SELECT * FROM messages ${predicate} ORDER BY created_at DESC, message_id DESC LIMIT ?`).all(...params, limit);
-      }
+      const rows = db.prepare(`SELECT * FROM messages ${predicate} ORDER BY created_at DESC, message_id DESC LIMIT ?`).all(...params, limit);
       const items = rows.map((row) => mapReceipt(row, row, db, include === "body"));
       return apiEnvelope({ count: items.length, items });
     });
@@ -660,7 +658,6 @@ export function createWebUiTelemetry({ explicitHome, env = process.env, harnessR
 
   function snapshot() {
     const now = Date.now();
-    const h = health();
     const d = deployment();
     const t = topology();
     const m = messages({ searchParams: new URLSearchParams(`limit=${DEFAULT_STREAM_MESSAGE_LIMIT}`) });
@@ -670,7 +667,6 @@ export function createWebUiTelemetry({ explicitHome, env = process.env, harnessR
       topology: { ...t, generated_at: now },
       messages: { ...apiEnvelope({ count: m.count, items: m.items }, now) },
       loop_guard: { ...g, generated_at: now },
-      health: { ...h, generated_at: now },
     };
   }
 

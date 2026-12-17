@@ -27,7 +27,6 @@ const MIME_TYPES = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
 };
-const DENIED_API_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
 
 function importMapHash() {
   const html = fs.readFileSync(path.join(PUBLIC_DIR, "index.html"), "utf8");
@@ -214,18 +213,30 @@ function serveStatic(req, res, pathname) {
   });
 }
 
-function startSse(req, res, telemetry, clients, intervalMs) {
+function pushSnapshot(client, snapshot) {
+  if (client.closed) return;
+  for (const eventName of ["deployment", "topology", "messages", "loop_guard"]) {
+    const payload = snapshot[eventName];
+    const semantic = semanticPayload(payload);
+    if (!client.last.has(eventName) || client.last.get(eventName) !== semantic) {
+      client.last.set(eventName, semantic);
+      streamEvent(client, eventName, payload);
+    }
+  }
+}
+
+function startSse(req, res, telemetry, hub) {
+  const { clients } = hub;
   if (clients.size >= MAX_STREAMS) {
     throw new WebUiError("Maximum number of SSE clients reached.", "stream_limit_reached", true);
   }
-  const client = { res, sequence: 0, closed: false, last: new Map(), poll: null, ping: null };
+  const client = { res, sequence: 0, closed: false, last: new Map() };
   clients.add(client);
   const close = () => {
     if (client.closed) return;
     client.closed = true;
-    clearInterval(client.poll);
-    clearInterval(client.ping);
     clients.delete(client);
+    hub.stopTimersIfIdle();
   };
   req.on("aborted", close);
   res.on("close", close);
@@ -239,44 +250,14 @@ function startSse(req, res, telemetry, clients, intervalMs) {
   res.flushHeaders?.();
   res.write("retry: 3000\n\n");
   streamEvent(client, "hello", apiEnvelope());
-
-  const publish = () => {
-    if (client.closed) return;
-    const snapshot = makeSnapshot(telemetry);
-    for (const eventName of ["deployment", "topology", "messages", "loop_guard"]) {
-      const payload = snapshot[eventName];
-      const semantic = semanticPayload(payload);
-      if (!client.last.has(eventName) || client.last.get(eventName) !== semantic) {
-        client.last.set(eventName, semantic);
-        streamEvent(client, eventName, payload);
-      }
-    }
-  };
   try {
-    publish();
+    pushSnapshot(client, makeSnapshot(telemetry));
   } catch (error) {
     close();
     res.end();
     throw error;
   }
-  client.poll = setInterval(() => {
-    try {
-      publish();
-    } catch {
-      streamEvent(client, "error", {
-        ok: false,
-        api_version: API_VERSION,
-        read_only: true,
-        generated_at: Date.now(),
-        code: "internal_error",
-        message: "Telemetry refresh failed; the stream will retry.",
-        retryable: true,
-      });
-    }
-  }, intervalMs);
-  client.ping = setInterval(() => streamEvent(client, "ping", apiEnvelope()), 15000);
-  client.poll.unref?.();
-  client.ping.unref?.();
+  hub.ensureTimers();
 }
 
 export function createWebUiServer({
@@ -300,10 +281,78 @@ export function createWebUiServer({
 
   const telemetry = createWebUiTelemetry({ explicitHome, env, workspaceRegistry, harnessRegistry });
   const clients = new Set();
+  let pollTimer = null;
+  let pingTimer = null;
+  const hub = {
+    clients,
+    ensureTimers() {
+      if (!pollTimer) {
+        pollTimer = setInterval(() => {
+          if (clients.size === 0) return;
+          let snapshot;
+          try {
+            snapshot = makeSnapshot(telemetry);
+          } catch {
+            for (const client of clients) {
+              streamEvent(client, "error", {
+                ok: false,
+                api_version: API_VERSION,
+                read_only: true,
+                generated_at: Date.now(),
+                code: "internal_error",
+                message: "Telemetry refresh failed; the stream will retry.",
+                retryable: true,
+              });
+            }
+            return;
+          }
+          for (const client of clients) {
+            try {
+              pushSnapshot(client, snapshot);
+            } catch {
+              client.closed = true;
+            }
+          }
+        }, intervalMs);
+        pollTimer.unref?.();
+      }
+      if (!pingTimer) {
+        pingTimer = setInterval(() => {
+          for (const client of clients) streamEvent(client, "ping", apiEnvelope());
+        }, 15000);
+        pingTimer.unref?.();
+      }
+    },
+    stopTimersIfIdle() {
+      if (clients.size > 0) return;
+      if (pollTimer) clearInterval(pollTimer);
+      if (pingTimer) clearInterval(pingTimer);
+      pollTimer = null;
+      pingTimer = null;
+    },
+  };
   const server = http.createServer((req, res) => {
     const hostHeader = req.headers.host;
+    let isApi = false;
+    try {
+      isApi = new URL(req.url, "http://127.0.0.1").pathname.startsWith("/api/");
+    } catch {
+      isApi = false;
+    }
     if (!loopbackHost(hostHeader)) {
-      sendPlain(req, res, 421, "Misdirected Request");
+      if (isApi) {
+        sendJson(req, res, 421, {
+          ok: false,
+          api_version: API_VERSION,
+          read_only: true,
+          generated_at: Date.now(),
+          code: "misdirected_request",
+          message: "Host must be a loopback address on this dashboard.",
+          retryable: false,
+        });
+      } else {
+        sendPlain(req, res, 421, "Misdirected Request");
+      }
       return;
     }
     if (!originAllowed(req.headers.origin, hostHeader)) {
@@ -319,7 +368,19 @@ export function createWebUiServer({
       return;
     }
     if (req.method !== "GET" && req.method !== "HEAD") {
-      sendPlain(req, res, 405, "Method Not Allowed", { Allow: "GET, HEAD" });
+      if (isApi) {
+        sendJson(req, res, 405, {
+          ok: false,
+          api_version: API_VERSION,
+          read_only: true,
+          generated_at: Date.now(),
+          code: "method_not_allowed",
+          message: "Only read-only GET and HEAD requests are supported.",
+          retryable: false,
+        }, { Allow: "GET, HEAD" });
+      } else {
+        sendPlain(req, res, 405, "Method Not Allowed", { Allow: "GET, HEAD" });
+      }
       return;
     }
 
@@ -333,7 +394,7 @@ export function createWebUiServer({
     const { pathname, searchParams } = url;
     try {
       if (pathname === "/api/v1/stream") {
-        startSse(req, res, telemetry, clients, intervalMs);
+        startSse(req, res, telemetry, hub);
         return;
       }
       if (pathname === "/api/v1/health") return sendJson(req, res, 200, apiEnvelope({ ...telemetry.health(), sse_clients: clients.size }));
@@ -403,11 +464,13 @@ export function createWebUiServer({
     close() {
       for (const client of clients) {
         client.closed = true;
-        clearInterval(client.poll);
-        clearInterval(client.ping);
         client.res.end();
       }
       clients.clear();
+      if (pollTimer) clearInterval(pollTimer);
+      if (pingTimer) clearInterval(pingTimer);
+      pollTimer = null;
+      pingTimer = null;
       if (!server.listening) return Promise.resolve();
       return new Promise((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve());

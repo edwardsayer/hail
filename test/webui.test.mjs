@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -176,6 +176,55 @@ function seedHome(home) {
       senderSession: "ui-live-session",
       messageId: "ui-msg-private-0002",
     });
+    insertMessage(store.db, {
+      message_id: "ui-bcast-0001-a",
+      broadcast_id: "ui-bcast-0001",
+      is_broadcast: true,
+      from_session: "ui-live-session",
+      from_name: "dashboard-peer",
+      to_session: "ui-agy-session",
+      to_name: "agy-peer",
+      room: "global",
+      text: "broadcast body",
+      delivery_status: "fetched_by_agent",
+      envelope_mode: "inline",
+      created_at: 1400,
+      fetched_at: 1500,
+    });
+    insertMessage(store.db, {
+      message_id: "ui-bcast-0001-b",
+      broadcast_id: "ui-bcast-0001",
+      is_broadcast: true,
+      from_session: "ui-live-session",
+      from_name: "dashboard-peer",
+      to_session: "ui-stale-session",
+      to_name: "stale-peer",
+      room: "global",
+      text: "broadcast body",
+      delivery_status: "queued",
+      envelope_mode: "inline",
+      created_at: 1400,
+    });
+    insertMessage(store.db, {
+      message_id: "ui-dup-0001",
+      from_session: "ui-live-session",
+      from_name: "dashboard-peer",
+      to_session: "ui-stale-session",
+      to_name: "stale-peer",
+      room: "global",
+      text: "dup one",
+      created_at: 1600,
+    });
+    insertMessage(store.db, {
+      message_id: "ui-dup-0002",
+      from_session: "ui-live-session",
+      from_name: "dashboard-peer",
+      to_session: "ui-stale-session",
+      to_name: "stale-peer",
+      room: "global",
+      text: "dup two",
+      created_at: 1600,
+    });
   } finally {
     store.close();
   }
@@ -286,6 +335,18 @@ test("hail ui redacts secrets, withholds restricted and labeled bodies, and neve
     const labeledDetail = await (await fetch(new URL("/api/v1/messages/ui-msg-labeled-0003?include=body", url))).json();
     assert.equal(labeledDetail.receipt.text_withheld, true);
     assert.equal("text" in labeledDetail.receipt, false);
+    assert.equal(labeledDetail.timeline[1].at, 1301);
+    assert.equal(labeledDetail.timeline[1].reached, true);
+    const broadcastDetail = await (await fetch(new URL("/api/v1/messages/ui-bcast-0001", url))).json();
+    assert.equal(broadcastDetail.kind, "broadcast");
+    assert.equal(broadcastDetail.total, 2);
+    assert.equal(broadcastDetail.recipients.length, 2);
+    const ambiguous = await fetch(new URL("/api/v1/messages/ui-dup", url));
+    assert.equal(ambiguous.status, 409);
+    assert.equal((await ambiguous.json()).code, "ambiguous_id");
+    const clamped = await (await fetch(new URL("/api/v1/messages?limit=500", url))).json();
+    assert.equal(clamped.ok, true);
+    assert.equal(clamped.count, 7);
     const missingBroadcast = await fetch(new URL("/api/v1/messages/ui-broadcast-0001", url));
     assert.equal(missingBroadcast.status, 404);
     assert.equal((await missingBroadcast.json()).code, "not_found");
@@ -299,6 +360,18 @@ test("hail ui redacts secrets, withholds restricted and labeled bodies, and neve
     assert.equal(topology.hosts[1].remoteCmd, undefined);
     assert.equal(topology.hosts[0].gateway.cursor, "cursor-public-42");
     assert.equal(topology.hosts[0].gateway.csrf_token, undefined);
+    assert.equal(topology.hub.available, false);
+    assert.equal(topology.cloudbots.length, 4);
+    assert.ok(topology.cloudbots.every((bot) => bot.available === false));
+    const edgeIds = new Set([
+      ...topology.hosts.map((h) => h.id),
+      topology.hub.id,
+      ...topology.cloudbots.map((b) => b.id),
+    ]);
+    assert.ok(topology.edges.every((edge) => edgeIds.has(edge.from) && edgeIds.has(edge.to)));
+    assert.ok(topology.hosts.every((h) => topology.edges.some((e) => e.kind === "relay" && e.from === h.id && e.to === topology.hub.id)));
+    assert.ok(topology.cloudbots.every((b) => topology.edges.some((e) => e.kind === "serves" && e.to === b.id)));
+    assert.ok(topology.edges.some((e) => e.kind === "direct" && e.transport_kind === "ssh" && e.status === "unavailable"));
 
     const guard = await (await fetch(new URL("/api/v1/loop-guard", url))).json();
     assert.equal(guard.suppressions.length, 1);
@@ -384,11 +457,22 @@ test("hail ui protects loopback Host, same-origin, methods, and CSP", async () =
     const host = new URL(url).host;
     const wrongHost = await requestRaw(new URL("/api/v1/health", url), { hostHeader: "evil.example" });
     assert.equal(wrongHost.status, 421);
+    assert.equal(JSON.parse(wrongHost.body).code, "misdirected_request");
+    const wrongPortHost = await requestRaw(new URL("/api/v1/health", url), { hostHeader: "127.0.0.1:9999" });
+    assert.equal(wrongPortHost.status, 200); // loopback host with another numeric port is still loopback
+    const suffixHost = await requestRaw(new URL("/api/v1/health", url), { hostHeader: "localhost:4245.evil.tld" });
+    // Node's HTTP parser rejects a syntactically invalid Host before our handler (400);
+    // either way it must never be served as 200.
+    assert.ok([400, 421].includes(suffixHost.status));
+    if (suffixHost.status === 421) assert.equal(JSON.parse(suffixHost.body).code, "misdirected_request");
     const wrongOrigin = await requestRaw(new URL("/api/v1/health", url), { origin: "http://evil.example" });
     assert.equal(wrongOrigin.status, 403);
+    assert.equal(JSON.parse(wrongOrigin.body).code, "forbidden_origin");
     const post = await requestRaw(new URL("/api/v1/health", url), { method: "POST", hostHeader: host });
     assert.equal(post.status, 405);
     assert.equal(post.headers.allow, "GET, HEAD");
+    assert.equal(post.headers["content-type"], "application/json; charset=utf-8");
+    assert.equal(JSON.parse(post.body).code, "method_not_allowed");
     assert.equal(post.headers["access-control-allow-origin"], undefined);
     const page = await fetch(url);
     assert.equal(page.status, 200);
@@ -474,4 +558,67 @@ test("hail ui CLI starts with --port 0 and prints a usable JSON URL", async () =
     await Promise.race([exit, new Promise((resolve) => setTimeout(resolve, 3000))]);
   }
   assert.equal(fs.existsSync(home), false);
+});
+
+test("hail ui CLI rejects non-loopback host and bad interval with exit code 2", () => {
+  const home = path.join(os.tmpdir(), `hail-webui-badhost-${process.pid}-${Date.now()}`);
+  const badHost = spawnSync(process.execPath, [CLI_PATH, "ui", "--home", home, "--host", "0.0.0.0", "--port", "0"], {
+    env: isolatedEnv(home),
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(badHost.status, 2);
+  assert.match(badHost.stderr, /loopback/);
+  const badInterval = spawnSync(process.execPath, [CLI_PATH, "ui", "--home", home, "--port", "0", "--interval", "100"], {
+    env: isolatedEnv(home),
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(badInterval.status, 2);
+  assert.equal(fs.existsSync(home), false);
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("hail ui SSE pushes a messages delta when another process inserts a message", async () => {
+  const home = tempDir();
+  seedHome(home);
+  await withServer(home, async ({ url }) => {
+    const controller = new AbortController();
+    const response = await fetch(new URL("/api/v1/stream", url), { signal: controller.signal });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const readUntil = async (needle, maxReads = 40) => {
+      for (let i = 0; i < maxReads; i++) {
+        if (buffer.includes(needle)) return true;
+        const item = await reader.read();
+        if (item.done) return buffer.includes(needle);
+        buffer += decoder.decode(item.value, { stream: true });
+      }
+      return buffer.includes(needle);
+    };
+    assert.ok(await readUntil("event: loop_guard"), "initial snapshot did not arrive");
+    const baseline = buffer.split("event: messages").length - 1;
+    const store = openStore(home);
+    try {
+      insertMessage(store.db, {
+        message_id: "ui-sse-delta-0001",
+        from_session: "ui-live-session",
+        from_name: "dashboard-peer",
+        to_session: "ui-stale-session",
+        to_name: "stale-peer",
+        room: "global",
+        text: "delta push check",
+        created_at: Date.now() + 10,
+      });
+    } finally {
+      store.close();
+    }
+    assert.ok(await readUntil("ui-sse-delta-0001"), "messages SSE event did not include the new message");
+    const after = buffer.split("event: messages").length - 1;
+    assert.ok(after > baseline, "a new messages event should be emitted");
+    controller.abort();
+    await reader.cancel().catch(() => {});
+  });
+  fs.rmSync(home, { recursive: true, force: true });
 });

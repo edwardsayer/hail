@@ -136,7 +136,7 @@ function ThreadRow({ t, selected, now, onSelect }) {
 function buildTimeline(m) {
   return [
     { key: "sent", name: "sent", label: "已寫入", at: m.created_at, reached: m.created_at != null },
-    { key: "queued", name: "queued", label: "排隊／中繼暫存", at: m.queued_at_relay ?? null, reached: m.delivery_status === "queued" || m.delivery_status === "queued_at_relay" || m.queued_at_relay != null },,
+    { key: "queued", name: "queued", label: "排隊／中繼暫存", at: m.queued_at_relay ?? null, reached: m.delivery_status === "queued" || m.delivery_status === "queued_at_relay" || m.queued_at_relay != null },
     { key: "accepted", name: "accepted_by_transport", label: "已受理", at: m.accepted_at, reached: m.accepted_at != null },
     { key: "fetched", name: "fetched_by_agent", label: "已取用", at: m.fetched_at, reached: m.fetched_at != null },
     { key: "replied", name: "replied", label: "已回覆", at: m.replied_at, reached: m.replied_at != null },
@@ -458,7 +458,7 @@ export function MessagesView({ data, now }) {
         <h2>訊息傳輸狀態</h2>
         <p>訊息生命週期回條（sent → accepted_by_transport → fetched_by_agent → replied）、廣播展開與 Loop Guard 檢視</p>
       </div>
-      <span class="tag tag-mono" style=${{ marginLeft: "auto" }}>generated_at ${health.generated_at}</span>
+      <span class="tag tag-mono" style=${{ marginLeft: "auto" }}>generated_at ${messages.generated_at}</span>
     </div>
 
     ${!health.store_exists

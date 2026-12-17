@@ -303,7 +303,7 @@ export function DeploymentView({ data }) {
         <h2>部署狀態</h2>
         <p>Hooks / Pi Bridge 版本漂移矩陣、SQLite WAL 與未讀一致性、Host 喚醒能力燈號</p>
       </div>
-      <span class="tag tag-mono" style=${{ marginLeft: "auto" }}>generated_at ${health.generated_at}</span>
+      <span class="tag tag-mono" style=${{ marginLeft: "auto" }}>generated_at ${d.generated_at}</span>
     </div>
 
     ${!health.store_exists
