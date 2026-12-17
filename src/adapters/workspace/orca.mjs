@@ -286,18 +286,23 @@ export function parseOrcaAgentReadOutput(raw, maxEntries = 20) {
   }
 }
 
+export function isOrcaChatSession(session) {
+  const rawTarget = String(session?.workspace_target || "").trim();
+  const rawSessionId = String(session?.session_id || "").trim();
+  return (
+    session?.id_source === "env:ORCA_AGENT_SESSION_ID" ||
+    rawTarget.startsWith("orca_session_id:") ||
+    rawSessionId.startsWith("orca_session_id:")
+  );
+}
+
 export const orcaWorkspaceAdapter = {
   id: "orca",
   supportsDraftWait: false,
   supportsPtyMacro: true,
   canRunPtyMacro(session) {
     const rawTarget = String(session?.workspace_target || "").trim();
-    const rawSessionId = String(session?.session_id || "").trim();
-    const isChat =
-      session?.id_source === "env:ORCA_AGENT_SESSION_ID" ||
-      rawTarget.startsWith("orca_session_id:") ||
-      rawSessionId.startsWith("orca_session_id:");
-    return !isChat && Boolean(rawTarget);
+    return !isOrcaChatSession(session) && Boolean(rawTarget);
   },
   detect({ env = process.env }) {
     if (env.ORCA_TAB_ID || env.ORCA_PANE_KEY || env.ORCA_TERMINAL_HANDLE || env.ORCA_AGENT_SESSION_ID) {
@@ -337,10 +342,7 @@ export const orcaWorkspaceAdapter = {
 
     const rawTarget = String(session?.workspace_target || "").trim();
     const rawSessionId = String(session?.session_id || "").trim();
-    const isChat =
-      session?.id_source === "env:ORCA_AGENT_SESSION_ID" ||
-      rawTarget.startsWith("orca_session_id:") ||
-      rawSessionId.startsWith("orca_session_id:");
+    const isChat = isOrcaChatSession(session);
 
     if (isChat) {
       const chatId = rawTarget || rawSessionId;
@@ -379,6 +381,74 @@ export const orcaWorkspaceAdapter = {
     } catch (err) {
       return { ok: false, source: "unavailable", lines: [], truncated: false, reason: err?.message || "orca terminal read failed" };
     }
+  },
+  async hostWake(
+    session,
+    envelope,
+    { ifIdle = true, allowTerminalPtyWake = false, exec = execFileSync, binary, env = process.env } = {}
+  ) {
+    if (isOrcaChatSession(session)) {
+      if (env !== process.env && exec === execFileSync && binary === undefined) {
+        return { status: "queued", detail: "synthetic env disabled orca spawn" };
+      }
+      const orcaBin = binary !== undefined ? binary : resolveOrcaBinary(env);
+      if (!orcaBin) {
+        return { status: "queued", detail: "orca binary not found" };
+      }
+      const rawChat = String(session?.workspace_target || session?.session_id || "").trim();
+      if (!rawChat) {
+        return { status: "queued", detail: "orca chat session id missing" };
+      }
+      const chatArg = rawChat.startsWith("orca_session_id:") ? rawChat : `orca_session_id:${rawChat}`;
+      const args = ["agent", "send", chatArg, String(envelope ?? "")];
+      if (!ifIdle) args.push("--now");
+      args.push("--json");
+      try {
+        const raw = exec(orcaBin, args, {
+          encoding: "utf8",
+          timeout: ORCA_TIMEOUT_MS,
+          windowsHide: true,
+          maxBuffer: ORCA_MAX_BUFFER,
+          env,
+        });
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed && parsed.ok === false) {
+              return { status: "queued", detail: parsed.error || "orca agent send returned ok=false" };
+            }
+          } catch {
+            // accept non-JSON stdout if exit 0
+          }
+        }
+        return { status: "woken", detail: `orca agent send (${chatArg})` };
+      } catch (err) {
+        return { status: "queued", detail: `orca agent send fallback (${err?.message || "failed"})` };
+      }
+    }
+
+    if (!allowTerminalPtyWake) {
+      return {
+        status: "queued",
+        detail: "orca terminal hostWake disabled by design (use harness wake or explicit PTY macro)",
+      };
+    }
+
+    const screen = await this.readScreen(session, { lines: 15, exec, binary, env });
+    if (!screen?.ok || screen.connected === false || screen.writable === false) {
+      return { status: "queued", detail: `orca terminal unavailable (${screen?.reason || "not_ready"})` };
+    }
+    if (screen.user_draft_present) {
+      return { status: "queued", detail: "deferred: user draft present in orca terminal" };
+    }
+    if (screen.status && screen.status.toLowerCase() !== "idle") {
+      return { status: "queued", detail: `deferred: orca terminal status=${screen.status}` };
+    }
+    const sent = await this.sendPtyInput(session, envelope, { submit: true, exec, binary, env });
+    if (sent.ok) {
+      return { status: "woken", detail: sent.detail };
+    }
+    return { status: "queued", detail: sent.reason || "orca terminal send failed" };
   },
   async sendPtyInput(session, text, { submit = true, exec = execFileSync, binary, env = process.env } = {}) {
     if (!this.canRunPtyMacro(session)) {
