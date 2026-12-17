@@ -8,6 +8,7 @@ specs:
   - specs/proposals/peer-inspection-and-activity-proposal.md
 history:
   - "2026-12-17: 依 track-plan 建立 remote 軌，承接跨網聯邦傳輸、雲端中繼郵局與 MCP Hub 路線"
+  - "2026-12-17: remote.transport-abstraction 完成並歸檔（merge e3f4a6e）"
 ---
 # Track: remote — Hail 跨機傳輸抽象、跨網聯邦與雲端中繼郵局（MCP Hub）
 
@@ -23,9 +24,10 @@ history:
 將 `src/remote/` 的單一 `ssh`/`via` stdio NDJSON 管道升級為可插拔的 **`Transport Adapter`（`ssh` | `via` | `mcp`）**，導入 `mcp2cli` 游標離線續傳與跨網回條（`queued_at_relay` / `relayed_at` / `room_ack`），並落地 Always-on 雲端中繼郵局（MCP `2026-07-28` Hub / `cli2mcp`），達成筆電關機離線暫存、跨網 Loop Guard 與跨機唯讀觀測。
 
 ## 2. Stage 清單
+<!-- 只列全部未歸檔及最近一次 finalize 歸檔批次；下一批歸檔替換上一批列，原件保留 archive。TRACK 不另加輪次記錄章節。 -->
 | stage | 說明 |
 |---|---|
-| `remote.transport-abstraction` | `Transport Adapter` 介面抽離（`ssh`/`via` 重構）、斷線重連、遠端回條欄位與跨機 Loop Guard |
+| `remote.transport-abstraction` | （2026-12-17 已完成並歸檔）`Transport Adapter` 介面抽離（`ssh`/`via` 重構）、斷線重連、遠端回條欄位與跨機 Loop Guard |
 | `remote.mcp2cli-transport` | `mcp2cli` Transport 整合（`events stream` / `events poll --cursor`、`room_ack`、遠端 `peek`） |
 | `remote.cloud-relay-hub` | Always-on 雲端中繼郵局（MCP `2026-07-28` + `Events` SEP-3415 + `Tasks` + `cli2mcp`） |
 

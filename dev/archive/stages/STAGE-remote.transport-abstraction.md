@@ -3,7 +3,7 @@ schema_version: 2
 track: remote
 tags: [hail, remote, transport, ssh, via, loop-guard]
 stage: transport-abstraction
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-remote
 branch: feat/remote
 authorized_through: local_integration
@@ -17,15 +17,16 @@ history:
   - "2026-12-17: 自 cloud-relay-and-mcp-federation-proposal §4.2 階段一與 §5.5 轉換立案"
   - "2026-12-17: 使用者核准啟動，轉為 todo 並配賦 feat/remote worktree"
   - "2026-12-17: R1 實作 Transport Adapter/重連/Loop Guard，已交付、待整合"
+  - "2026-12-17: 主線整合 merge e3f4a6e，finalize 結案歸檔"
 ---
 # Stage: remote.transport-abstraction — `Transport Adapter` 抽象層重構、重連與跨機 Loop Guard
 
 ## 1. 現況摘要
 - 進度：完成 5；移交 0
-- 當前焦點：已交付、待整合（R1 完成 Transport Adapter 抽象、relay 重連、store 回條欄位與跨機 Loop Guard；`ae86bb2` on `feat/remote`）
-- 阻塞：無（主線整合待 hail-main 執行：`D:\GitDev\hail` master 工作樹由其持有，本終端禁止修改）
-- 下一步：hail-main 於 `D:\GitDev\hail`（master）`git merge --no-ff feat/remote` 並跑 `node --test test/*.test.mjs`；合入後補末輪整合證據並執行 finalize（status=done／歸檔／TRACK 更新／commit）
-- 最後更新：2026-12-17（R1）
+- 當前焦點：已完成並歸檔（R1 實作 → 主線整合 merge `e3f4a6e` → R2 finalize 結案）
+- 阻塞：無
+- 下一步：無（已結案歸檔）；本軌後續候選 `remote.mcp2cli-transport` 為 backlog 且依賴 `core.security-difc-governance`，待獲授權再啟動
+- 最後更新：2026-12-17（R2）
 
 ## 2. 目標與範圍
 建立與 `Harness Adapter`、`Workspace Adapter` 正交並列的第三軸 **`Transport Adapter`**：
@@ -72,6 +73,25 @@ history:
 - Spec：已同步（dev/specs/hail.architecture.md §3.6；dev/adapters-status.md §2.5 Transport adapters）
 - 續接：已交付、待整合：commit `ae86bb2` 在 `feat/remote`，尚未合入 master（`D:\GitDev\hail` 工作樹由 hail-main 持有，本終端禁改）；finalize（status=done／歸檔／TRACK）尚未執行。
 - 下一步：hail-main 於 `D:\GitDev\hail`（master）執行 `git merge --no-ff feat/remote` 並跑 `node --test test/*.test.mjs`；合入後本軌補末輪整合證據、status=done、歸檔至 `dev/archive/stages/`、TRACK-remote 更新與 planning commit。
+- 寫者：hail-remote（term_edbede70-1ce7-43dc-990a-82c1a2f84387）
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R2（2026-12-17）：主線整合完成與 finalize 結案歸檔
+- 授權依據：`remote.transport-abstraction`（authorized_through: local_integration）；hail-main 主線整合完成通知 msg_337bbf91dde0 指示於 `D:\GitDev\hail-wt-remote` 執行 finalize（不直接操作 `D:\GitDev\hail` master 工作樹）。
+- 做了什麼：核對來源 HEAD `ffd3079` 為 master merge commit `e3f4a6e` 之祖先；補記整合證據並將 stage 轉 `status: done`；跑 `--check --phase pre-finalize`；將 stage 搬移至 `dev/archive/stages/STAGE-remote.transport-abstraction.md`；更新 `dev/planning/TRACK-remote.md` Stage 清單（保留本次歸檔批次與未歸檔階段）；跑 `--check --track remote --phase final --all`；提交 path-scoped planning commit（SHA 見結案回報，不寫回檔案避免自我引用）。
+- 回合結果：validation
+- 回合出口：complete
+- 證據：diff: repo=hail base=49c3412 merge=e3f4a6e（master 整合含來源 HEAD ffd3079；merge-base --is-ancestor 驗證通過）
+- 證據：diff: repo=hail base=ffd3079 head=planning_commit（feat/remote worktree：archive/STAGE 搬移、TRACK-remote.md、stage finalize）
+- 證據：command: git -C D:\GitDev\hail merge-base --is-ancestor ffd3079 e3f4a6e → PASS（ancestor）
+- 證據：command: node --test test/*.test.mjs → PASS (69/69, 0 fail, 0 skipped)（hail-main 於合入後 master 執行；本 worktree R1 同結果）
+- 證據：command: python track_status.py --check --track remote --stage remote.transport-abstraction --phase pre-finalize → PASS
+- 證據：command: python track_status.py --check --track remote --phase final --all → PASS
+- 證據：document: dev/archive/stages/STAGE-remote.transport-abstraction.md
+- Spec：已同步（dev/specs/hail.architecture.md §3.6；dev/adapters-status.md §2.5）——本次 finalize 未再改 spec
+- 續接：本 stage 已結案：產品 commit `ae86bb2` 已由 merge commit `e3f4a6e` 合入 master；規劃檔更新於 planning_commit（feat/remote），待 hail-main 合入最新規劃檔。無未完項。
+- 下一步：`track-status --next --track remote --json` → exit 4（本軌無 todo/doing，僅剩 backlog）：`remote.mcp2cli-transport` 依賴未滿足 `core.security-difc-governance(backlog)`；`remote.cloud-relay-hub` 依賴 `remote.mcp2cli-transport(backlog)`；待依賴就緒並取得使用者授權後再啟動，不自動啟動 backlog。
 - 寫者：hail-remote（term_edbede70-1ce7-43dc-990a-82c1a2f84387）
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
