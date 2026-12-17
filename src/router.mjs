@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { HailError } from "./errors.mjs";
-import { getLocalMachineName, getMachine, parseRemoteTarget } from "./remote/machines.mjs";
-import { callRemoteConnect } from "./remote/connect.mjs";
+import { getLocalMachineName, getMachine, isRelayMachine, parseRemoteTarget } from "./remote/machines.mjs";
+import { createTransportRegistry } from "./adapters/transport/registry.mjs";
+import { applyLoopGuard } from "./adapters/transport/loop-guard.mjs";
 import {
   addBroadcastSuppression,
   consumeBroadcastSuppression,
@@ -31,6 +32,33 @@ import {
 } from "./store.mjs";
 
 export const INLINE_ENVELOPE_MAX_BYTES = 240;
+
+// Transport Adapter Registry（第三軸）：ssh / via / reserved mcp。
+const transports = createTransportRegistry();
+
+/**
+ * 計算 hop 狀態並套用 Loop Guard（達 max_hops 時強制 expects_reply=false）。
+ * 本機路由與跨機路由（remote machine/target）共用同一份規則。
+ */
+function resolveHopGuard(store, { replyToId, askId, explicitHopCount, maxHops, expectsReply, markParent = true }) {
+  let hopCount = explicitHopCount ?? 1;
+  let effectiveMaxHops = maxHops;
+  if (replyToId || askId) {
+    const parent = getMessage(store.db, replyToId || askId);
+    if (parent) {
+      hopCount = explicitHopCount ?? (parent.hop_count || 1) + 1;
+      effectiveMaxHops = parent.max_hops || maxHops;
+      if (markParent) markMessageReplied(store.db, parent.ask_id || parent.message_id);
+    }
+  }
+  const guard = applyLoopGuard({ hopCount, maxHops: effectiveMaxHops, expectsReply });
+  return {
+    hopCount: guard.hopCount,
+    maxHops: guard.maxHops,
+    expectsReply: guard.expectsReply,
+    loopGuardCapped: guard.loop_guard_capped,
+  };
+}
 
 export function sanitizeEnvelopeToken(value) {
   return String(value ?? "")
@@ -178,6 +206,8 @@ export async function dispatchMessage(
     ifIdle = false,
     deliveryMode = "auto",
     fromFile = false,
+    queuedAtRelay = null,
+    relayedAt = null,
   }
 ) {
   if (!to || !text) {
@@ -195,29 +225,95 @@ export async function dispatchMessage(
   }
 
   // Remote machine/target routing (borrowed from herdr-core `machine/t7`)
-  // Only dial out when the machine is configured locally; otherwise queue in local DB
-  // so NAT-subscribed `connect --subscribe <machine>` peers can pull/relay it.
+  // - 已知 relay 型態 machine：不撥號，訊息寫入本地佇列（queued_at_relay），等對方
+  //   `hail connect --subscribe <machine>` 取走（Transport Adapter 抽象）。
+  // - 其他已設定 machine：透過 Transport Adapter Registry 撥號（ssh / via）。
+  // - 未設定的 machine：落回本地 DB 佇列，供 NAT 訂閱 peer 拉取（現行行為）。
   const remoteTarget = parseRemoteTarget(to);
-  if (remoteTarget && getMachine(remoteTarget.machine, store.homeDir)) {
+  const remoteMachine = remoteTarget ? getMachine(remoteTarget.machine, store.homeDir) : null;
+  if (remoteTarget && remoteMachine) {
+    const hopInfo = resolveHopGuard(store, { replyToId, askId, explicitHopCount, maxHops, expectsReply });
+
+    if (isRelayMachine(remoteMachine)) {
+      const sender = upsertSession(store.db, {
+        ...senderIdentity,
+        room,
+        status: senderIdentity.status || "idle",
+      });
+      const message_id = crypto.randomUUID();
+      const finalAskId = askId || (hopInfo.expectsReply ? `ask-${message_id.slice(0, 8)}` : null);
+      const envelopeMode = resolveEnvelopeMode({
+        deliveryMode: normalizedMode,
+        text,
+        room,
+        fromFile,
+        isBroadcast: false,
+        attachments,
+      });
+      const now = Date.now();
+      let msg;
+      store.db.exec("BEGIN IMMEDIATE");
+      try {
+        msg = insertMessage(store.db, {
+          message_id,
+          ask_id: finalAskId,
+          reply_to_id: replyToId || null,
+          from_session: sender.session_id,
+          from_name: sender.name,
+          to_session: to,
+          to_name: to,
+          room,
+          text,
+          attachments,
+          expects_reply: hopInfo.expectsReply,
+          hop_count: hopInfo.hopCount,
+          max_hops: hopInfo.maxHops,
+          delivery_status: "queued_at_relay",
+          envelope_mode: envelopeMode,
+          queued_at_relay: now,
+        });
+        store.db.exec("COMMIT");
+      } catch (error) {
+        store.db.exec("ROLLBACK");
+        throw error;
+      }
+      return {
+        ok: true,
+        message_id: msg.message_id,
+        ask_id: finalAskId,
+        to: msg.to_name,
+        envelope_mode: msg.envelope_mode,
+        delivery: "queued_at_relay",
+        delivery_detail: `queued for relay peer ${remoteMachine.name} (delivered when the peer connects with --subscribe)`,
+        queued_at_relay: now,
+        remote: remoteMachine.name,
+        hop_count: hopInfo.hopCount,
+        max_hops: hopInfo.maxHops,
+        expects_reply: hopInfo.expectsReply,
+        loop_guard_capped: hopInfo.loopGuardCapped,
+      };
+    }
+
     const localMachine = getLocalMachineName();
-    const rpcRes = await callRemoteConnect(
-      remoteTarget.machine,
+    const rpcRes = await transports.send(
+      remoteMachine.name,
       {
-        op: expectsReply ? "ask" : replyToId || askId || allowBroadcastReplyId ? "reply" : "send",
+        op: hopInfo.expectsReply ? "ask" : replyToId || askId || allowBroadcastReplyId ? "reply" : "send",
         from: senderIdentity.name,
         fromSession: senderIdentity.session_id,
         fromHarness: senderIdentity.harness,
         fromMachine: localMachine,
         to: remoteTarget.target,
         text,
-        expectsReply,
+        expectsReply: hopInfo.expectsReply,
         askId,
         replyToId,
         allowBroadcastReplyId,
         room,
-        maxHops,
+        hopCount: hopInfo.hopCount,
+        maxHops: hopInfo.maxHops,
       },
-      { explicitHome: store.homeDir }
+      { explicitHome: store.homeDir, machine: remoteMachine }
     );
     if (!rpcRes.ok) {
       return {
@@ -225,12 +321,21 @@ export async function dispatchMessage(
         to,
         delivery: rpcRes.status || "unreachable",
         delivery_detail: rpcRes.error || "remote transport failed",
+        remote: remoteTarget.machine,
+        transport: rpcRes.transport || null,
+        hop_count: hopInfo.hopCount,
+        max_hops: hopInfo.maxHops,
+        expects_reply: hopInfo.expectsReply,
+        loop_guard_capped: hopInfo.loopGuardCapped || Boolean(rpcRes.loop_guard_capped),
       };
     }
     return {
       ...rpcRes.result,
       to,
       remote: remoteTarget.machine,
+      transport: rpcRes.transport || null,
+      loop_guard_capped:
+        hopInfo.loopGuardCapped || Boolean(rpcRes.loop_guard_capped) || Boolean(rpcRes.result?.loop_guard_capped),
     };
   }
 
@@ -319,23 +424,17 @@ export async function dispatchMessage(
       return filteredBroadcast();
     }
   }
-  let hopCount = explicitHopCount ?? 1;
-  let effectiveMaxHops = maxHops;
-  let effectiveExpectsReply = Boolean(expectsReply);
-  let loopGuardCapped = false;
-
-  if (effectiveReplyToId || askId) {
-    const parent = getMessage(store.db, effectiveReplyToId || askId);
-    if (parent) {
-      hopCount = explicitHopCount ?? (parent.hop_count || 1) + 1;
-      effectiveMaxHops = parent.max_hops || maxHops;
-      markMessageReplied(store.db, parent.ask_id || parent.message_id);
-    }
-  }
-  if (hopCount >= effectiveMaxHops && effectiveExpectsReply) {
-    effectiveExpectsReply = false;
-    loopGuardCapped = true;
-  }
+  const hop = resolveHopGuard(store, {
+    replyToId: effectiveReplyToId,
+    askId,
+    explicitHopCount,
+    maxHops,
+    expectsReply,
+  });
+  const hopCount = hop.hopCount;
+  const effectiveMaxHops = hop.maxHops;
+  const effectiveExpectsReply = hop.expectsReply;
+  const loopGuardCapped = hop.loopGuardCapped;
 
   const message_id = crypto.randomUUID();
   const finalAskId = askId || (effectiveExpectsReply ? `ask-${message_id.slice(0, 8)}` : null);
@@ -373,6 +472,8 @@ export async function dispatchMessage(
     max_hops: effectiveMaxHops,
     delivery_status: targetSession?.harness === "codex" && registry ? "dispatching" : "sent",
     envelope_mode: envelopeMode,
+    queued_at_relay: queuedAtRelay,
+    relayed_at: relayedAt,
     });
     store.db.exec("COMMIT");
   } catch (error) {

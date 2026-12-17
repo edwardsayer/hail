@@ -44,6 +44,7 @@ function makeIsolatedEnv(overrides = {}) {
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_PID",
     "PI_CODING_AGENT_DIR",
+    "PI_CODING_AGENT",
     "PI_SESSION_FILE",
     "PI_SESSION_ID",
     "JCODE_SESSION",
