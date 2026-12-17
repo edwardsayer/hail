@@ -26,24 +26,24 @@ history:
   - "2026-12-17: R7 修正 policy-filter／remote-session／callback clock edge cases（commit 1788837），review PASS-with-risk；R8 收斂剩餘 findings"
   - "2026-12-17: R8 修正 tail DIFC taint bypass（commit 5d68e55）；複審發現 callback-filter test expected reason 漂移，納入 R9 對齊測試"
   - "2026-12-17: R10 PASS-with-risk；Stage diff/review trace 與重複 assertion 於 R11 收斂"
-  - "2026-12-17: R11 Stage reviewer rows／diff evidence 與 test duplicate cleanup 完成（test commit f6c3a7f），待 final review"
+  - "2026-12-17: R11 Stage reviewer rows／diff evidence 與 test duplicate cleanup 完成（test commit f6c3a7f）；reviewer 提醒 summary stale，納入 R12 修正"
 wait_on: reviewer
 wait_kind: report_pass
 wait_scope: stage
 wait_gate_id: cloudbots.webhook-adapter-review
-wait_release_condition: reviewer: reviewer PASS for committed R11 stage/test checkpoint
-wait_summary: R11 corrects R10 diff evidence, adds R9/R10 review rows, and removes the duplicate remote reply-row assertion; webhook 14/14 and full 113/113 pass; waiting on final reviewer before new master slot request
-wait_artifact: tests/cloudbots/cloudbots.webhook-adapter-R11/review.md
+wait_release_condition: reviewer: reviewer PASS for R12 current-summary checkpoint
+wait_summary: R12 corrects Stage §1 summary to reflect R11 checkpoint and pending master slot; reviewer must PASS this exact planning checkpoint before asking hail-main for a new slot
+wait_artifact: tests/cloudbots/cloudbots.webhook-adapter-R12/review.md
 wait_since: 2026-12-18
 ---
 # Stage: cloudbots.webhook-adapter — 出站 `webhook` Harness Adapter 與 HMAC 回呼契約
 
 ## 1. 現況摘要
 - 進度：完成 11；移交 0
-- 當前焦點：R9 reviewer PASS-with-risk 後，R10 正補 parent-room 規則精度與 remote reply-row 對稱 assertion；14/14 webhook、113/113 全量通過
+- 當前焦點：已同步 master `32e73c1`（merge `838ed60`）；產品修正 rev `5d68e55`、最新 branch/checkpoint HEAD `e8e7a78`，全量 113/113 與 webhook 14/14 通過；R12 更新 Stage 摘要後待複審並重新申請 master slot
 - 阻塞：無
-- 下一步：取得 R10 reviewer PASS 後在已核配 master slot 整合 `feat/cloudbots`，合入後重跑全量／webhook tests，然後完成 archive／TRACK／最終 planning commit
-- 最後更新：2026-12-17（R10）
+- 下一步：R12 summary review PASS 後向 `hail-main` 重新申請獨佔 master slot；核配前不寫 `D:\GitDev\hail`，核配後同步最新 master、整合並 finalize
+- 最後更新：2026-12-18（R12）
 
 ## 2. 目標與範圍
 讓 `hail send` / `hail ask` 能直接呼叫外部 HTTP Webhook Bot（例如 Grok Bot 或自訂 Webhook Agent）：
@@ -240,19 +240,36 @@ wait_since: 2026-12-18
 - 下一步：R11 整理已提交；待 reviewer 審查精確 R11 checkpoint HEAD，PASS 後申請新 master slot
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
-### R11（2026-12-17）：修正 Stage review trace 與 remote assertion 重複（待複審）
+### R11（2026-12-17）：修正 Stage review trace 與 remote assertion 重複（PASS-with-risk，續 R12）
 - 授權依據：2026-12-17 使用者原授權 `cloudbots.webhook-adapter`；依 R10 reviewer report P1-1／P1-2／P2-1 修正 R10 自指 diff range、補 R9/R10 格式化審查行並移除重複 reply-row assertion。
-- 做了什麼：Stage R10 diff 證據改為 `bec7b1a..4d6e873` 並列明 11 個實際變更路徑；R9/R10 review verdict 與 reports 正式記錄；`legacy-remote` reply-row count assertion 去除重複。test fix 已提交 `f6c3a7f`，Stage/report checkpoint 為本輪 planning commit。
-- 回合結果：product
-- 解除條件：reviewer: reviewer PASS for committed R11 stage/test checkpoint
-- 回合出口：external_blocker
-- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=4d6e873 head=f6c3a7f (test/webhook-adapter.test.mjs)
-- 證據：blocker: independent reviewer PASS is required for the complete R11 planning/test checkpoint before requesting a new master slot
-- 證據：command: node --test test/webhook-adapter.test.mjs → PASS (14/14, 0 fail)
+- 做了什麼：Stage R10 diff 證據改為 `bec7b1a..4d6e873` 並列明 11 個實際變更路徑；R9/R10 review verdict 與 reports 正式記錄；`legacy-remote` reply-row count assertion 去除重複。test fix 已提交 `f6c3a7f`，Stage/report checkpoint 為 `e8e7a78`。
+- 回合結果：checkpoint
+- 回合出口：continue
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=4d6e873 head=e8e7a78 (STAGE/R10 report/test evidence checkpoint)
+- 證據：command: track_status --check --track cloudbots --stage cloudbots.webhook-adapter → PASS (warnings were interim PASS-with-risk records)
+- 證據：command: node --test test/webhook-adapter.test.mjs → PASS (14/14)
 - 證據：command: node --test test/*.test.mjs → PASS (113/113, 0 fail, 0 skipped)
+- 審查：PASS-with-risk｜report: tests/cloudbots/cloudbots.webhook-adapter-R11/review.md
+- 證據：finding: tests/cloudbots/cloudbots.webhook-adapter-R11/review.md P2 Stage §1 summary still described R10 and needs update to current R12 state
+- Spec：R11 僅 stage trace／review reports／test cleanup；產品 specs 不變。
+- 續接：R11 reviewer PASS-with-risk 的唯一 finding 為摘要過時，無產品或測試缺口；R12 更新現況摘要與下一步後再做 final track check。
+- 下一步：R12 更新 §1 焦點／下一步／last updated，重跑 track-status checks，獨立 review summary checkpoint；之後重新申請 master slot
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R12（2026-12-18）：更新現況摘要並準備重新申請 master slot（待複審）
+- 授權依據：2026-12-17 使用者核准 `cloudbots.webhook-adapter` 至 local integration；依 R11 reviewer finding 更新 Stage 現況／續接文字，不擴大產品範圍。
+- 做了什麼：更新 §1 摘要以標示 feature 已同步 master `32e73c1`、產品修正 revision `5d68e55`（R8 tail-taint）、最新 R11 planning checkpoint `e8e7a78`、全量 113/113 與 webhook 14/14 通過，以及目前等待重新核配 master slot；保留 R11 reviewer report 與 PASS-with-risk 中間結果，不改寫歷史 finding。
+- 回合結果：docs
+- 解除條件：reviewer: reviewer PASS for R12 current-summary checkpoint
+- 回合出口：external_blocker
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=e8e7a78 (planning/STAGE-cloudbots.webhook-adapter.md summary update)
+- 證據：blocker: master slot was withdrawn by hail-main; a new exclusive slot is required before writing D:\GitDev\hail master
+- 證據：command: track_status --check --track cloudbots --stage cloudbots.webhook-adapter → PASS after summary edit
+- 證據：document: dev/planning/STAGE-cloudbots.webhook-adapter.md#1-現況摘要
 - 證據：checkpoint: dev/planning/STAGE-cloudbots.webhook-adapter.md#1-現況摘要
-- Spec：已同步（parent message room 等值契約、webhook DIFC taint／tail coverage 與 test scope）
-- 續接：R11 已完成 reviewer findings 的追溯與測試修整；目前不操作 master，等待 exact checkpoint review。
-- 下一步：reviewer PASS on the committed R11 checkpoint 后申請新的 master merge slot
+- Spec：無影響（僅 planning Stage 摘要）
+- 續接：新 master slot 尚待 `hail-main` 核配；R12 summary checkpoint 待 reviewer PASS 後發訊重新申請。未獲核配前不寫 master。
+- 下一步：reviewer PASS on R12 summary checkpoint 後 send master-slot request; then sync latest master, merge, test and finalize
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
