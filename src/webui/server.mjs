@@ -61,11 +61,16 @@ function normalizeHostHeader(value) {
   return String(value || "").trim().toLowerCase();
 }
 
-function loopbackHost(hostHeader) {
+function loopbackHost(hostHeader, expectedPort = null) {
   const host = normalizeHostHeader(hostHeader);
-  return host === "localhost" || host.startsWith("localhost:") ||
-    host === "127.0.0.1" || host.startsWith("127.0.0.1:") ||
-    host === "[::1]" || host.startsWith("[::1]:");
+  const match = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/.exec(host);
+  if (!match) return false;
+  if (match[1] !== undefined) {
+    const port = Number(match[1]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+    if (expectedPort && port !== expectedPort) return false;
+  }
+  return true;
 }
 
 function originAllowed(origin, hostHeader) {
@@ -268,6 +273,7 @@ export function createWebUiServer({
   host = "127.0.0.1",
   port = DEFAULT_PORT,
   intervalMs = DEFAULT_INTERVAL_MS,
+  pingIntervalMs = 15000,
 } = {}) {
   if (!new Set(["127.0.0.1", "localhost", "::1"]).has(host)) {
     throw new WebUiError("WebUI can only bind to loopback addresses (127.0.0.1, localhost, ::1).", "invalid_args", false);
@@ -319,7 +325,7 @@ export function createWebUiServer({
       if (!pingTimer) {
         pingTimer = setInterval(() => {
           for (const client of clients) streamEvent(client, "ping", apiEnvelope());
-        }, 15000);
+        }, pingIntervalMs);
         pingTimer.unref?.();
       }
     },
@@ -339,7 +345,7 @@ export function createWebUiServer({
     } catch {
       isApi = false;
     }
-    if (!loopbackHost(hostHeader)) {
+    if (!loopbackHost(hostHeader, server.address()?.port ?? null)) {
       if (isApi) {
         sendJson(req, res, 421, {
           ok: false,

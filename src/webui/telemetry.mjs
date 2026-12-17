@@ -388,7 +388,7 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvai
     edges,
     sources: {
       sessions: storeExists ? "ok" : "empty",
-      machines: remoteHosts.length > 0 ? "ok" : storeExists ? "ok" : "empty",
+      machines: remoteHosts.length > 0 ? "ok" : "empty",
       relays: relaysAvailable ? "ok" : "unavailable",
       schedules: db && hasTable(db, "schedules") ? "ok" : "unavailable",
       cloudbots: "unavailable",

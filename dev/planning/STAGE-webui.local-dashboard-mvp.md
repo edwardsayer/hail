@@ -78,13 +78,13 @@ history:
 
 ### R2（2026-12-17）：盲審 findings 修正與 master 同步（受審基底 e24f7ce）
 - 授權依據：同 R1（使用者 2026-12-17 17:24 指令「WebUI Prototype v2 檢視鎖定 -- 核准, 核准啟動 webui.local-dashboard-mvp」）；限制同 R1。依 Orca 訊息 `msg_04fb00dc4bf1`：同步最新 master `32e73c1` 後才送盲審。
-- 做了什麼：合併 master `32e73c1` 至 `feat/webui`（解 `bin/hail.mjs` import 與 `dev/origin-journey.md` 條目衝突，保留兩側）；完成獨立 reviewer 盲審（報告 `dev/tests/webui/local-dashboard-mvp-R1/review.md`，受審 rev `e24f7ce`）並修 findings：P1-1 timeline `queued.at` 讀 `queued_at_relay`；P1-2 `hail ui` 非 loopback `--host` / 非法 `--interval` 以 exit code 2 結束；P2-1 多餘逗號造成 timeline hole；P2-2 無篩選 messages 改用 `created_at DESC, message_id DESC`；P2-3 `limit` 超過 200 截斷（clamp）；P2-4 API 路徑 405/421 改回 JSON 錯誤信封（`method_not_allowed`／`misdirected_request`）；P2-5 topology.sources 的 `schedules`／`machines` feature-detect 誠實度；P2-6 Host 嚴格 loopback 正規式（拒絕 `127.0.0.1:4245@evil`／`localhost:4245.evil.tld`）；P2-7 SSE 改單一 server 計時器廣播（移除每連線 poll 與 `snapshot()` 內未用 health）；P2-8 清死碼與 registry 預設值；P2-9 前端初始載入失敗退避重試、SSE 事件可 seed 資料、`generated_at` 改讀各通道；P2-10 補測（A10 edges/cloudbots、timeline queued.at、broadcast detail、409 ambiguous_id、limit clamp、SSE delta 推送、CLI exit 2），同步規格（§1.1 exit 2、§3.4 limit clamp、§3.5 timeline、§2 錯誤信封、§3.7 原因文案與 relays feature-detect）與報告測試數（116/116、16 檔）。
+- 做了什麼：合併 master `32e73c1` 至 `feat/webui`（解 `bin/hail.mjs` import 與 `dev/origin-journey.md` 條目衝突，保留兩側）；完成獨立 reviewer 盲審（報告 `dev/tests/webui/local-dashboard-mvp-R1/review.md`，受審 rev `e24f7ce`）並修 findings：P1-1 timeline `queued.at` 讀 `queued_at_relay`；P1-2 `hail ui` 非 loopback `--host` / 非法 `--interval` 以 exit code 2 結束；P2-1 多餘逗號造成 timeline hole；P2-2 無篩選 messages 改用 `created_at DESC, message_id DESC`；P2-3 `limit` 超過 200 截斷（clamp）；P2-4 API 路徑 405/421 改回 JSON 錯誤信封（`method_not_allowed`／`misdirected_request`）；P2-5 topology.sources 的 `schedules`／`machines` feature-detect 誠實度；P2-6 Host 嚴格 loopback 正規式（只接受 loopback 名＋可省略埠；帶埠須等於實際監聽埠；拒絕 `127.0.0.1:4245@evil`／`localhost:4245.evil.tld`）；P2-7 SSE 改單一 server 計時器廣播（移除每連線 poll 與 `snapshot()` 內未用 health）；P2-8 清死碼與 registry 預設值；P2-9 前端初始載入失敗退避重試、SSE 事件可 seed 資料、`generated_at` 改讀各通道；P2-10 補測（A10 edges/cloudbots、timeline queued.at、broadcast detail、409 ambiguous_id、limit clamp、SSE delta 推送、ping、CLI exit 2），同步規格（§1.1 exit 2、§3.4 limit clamp、§3.5 timeline、§2 錯誤信封、§3.7 原因文案與 relays feature-detect）與報告測試數（116/116、16 檔）。
 - 回合結果：product
 - 回合出口：continue
 - 證據：diff: repo=hail-wt-webui branch=feat/webui (src/webui/telemetry.mjs, src/webui/server.mjs, src/webui/public/app.js, src/webui/public/views/*.js, bin/hail.mjs, test/webui.test.mjs, dev/specs/webui.dashboard.md, dev/tests/webui/local-dashboard-mvp-R1/*)
 - 證據：report: dev/tests/webui/local-dashboard-mvp-R1/review.md（盲審 PASS-with-risk；0 P0、2 P1 已修、P2 修 9 項）
-- 證據：command: `node --test test/webui.test.mjs` → PASS (9/9)
-- 證據：command: `node --test test/*.test.mjs` → PASS (116/116, 16 files)
+- 證據：command: `node --test test/webui.test.mjs` → PASS (10/10)
+- 證據：command: `node --test test/*.test.mjs` → PASS (117/117, 16 files)
 - 證據：command: `node --check` 全部新增／修改 JS → PASS
 - Spec：已同步（specs/webui.dashboard.md — exit code 2、limit clamp、queued.at、405/421 JSON 信封、sources 誠實度）
 - 續接：dev/planning/STAGE-webui.local-dashboard-mvp.md#5-輪次記錄；修正後待複審（或記錄 PASS）→ 記審查行／漂移清單 → 申請 hail-main 序列化合併時段

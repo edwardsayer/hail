@@ -49,7 +49,7 @@ hail ui [--port <n>] [--host 127.0.0.1] [--home <dir>] [--interval <ms>] [--open
 
 #### 1.3 本機 HTTP 護欄
 
-- `Host` 標頭白名單：`127.0.0.1:<port>`、`localhost:<port>`、`[::1]:<port>`（埠可省略時仍須為 loopback 名）。不符 → `421 misdirected_request`（防 DNS rebinding）。
+- `Host` 標頭白名單：嚴格比對 `^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$`（埠可省略；若帶埠必須為 1–65535 且等於實際監聽埠）。不符 → `421 misdirected_request`（防 DNS rebinding）；語法上無效的 Host 可能由 Node HTTP parser 直接回 400。
 - 若帶 `Origin` 標頭：必須與伺服器同源（`http://<loopback-host>:<port>`），否則 `403 forbidden_origin`。**永遠不輸出 `Access-Control-Allow-Origin`**。
 - 方法僅允許 `GET`、`HEAD`；其餘 → `405 method_not_allowed` 並附 `Allow: GET, HEAD`。不解析請求 body。
 - 全站回應標頭：

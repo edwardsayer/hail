@@ -8,14 +8,14 @@
 - `src/webui/server.mjs`：Node 24 `node:http` GET/HEAD-only server；Host loopback 白名單（421）、同源 Origin（403）、CSP + nosniff + no-store；8 條 SSE 上限（503 `stream_limit_reached`）；靜態資源僅從 `src/webui/public/` 服務。
 - `src/webui/public/`：正式三視圖（deployment / topology / messages）+ Topbar Tabs + SSE EventSource 前端；vendored preact 10.25.4 / htm 3.1.1；無原型情境切換器。
 - `bin/hail.mjs ui [--port <n>] [--host <loopback>] [--interval <ms>] [--open] [--home] [--json]`。
-- `test/webui.test.mjs`：9 tests（未初始化 HAIL_HOME 唯讀與空狀態、脫敏/受限與 labeled body 隱藏/零寫入 session 不變、schedules/relays metadata feature-detect、Host/Origin/method/CSP 護欄、SSE 初始快照與連線釋放、第 9 條 SSE 503、CLI `ui --port 0 --json`）。
+- `test/webui.test.mjs`：10 tests（未初始化 HAIL_HOME 唯讀與空狀態、脫敏/受限與 labeled body 隱藏/零寫入 session 不變、schedules/relays metadata feature-detect、Host/Origin/method/CSP 護欄、SSE 初始快照與連線釋放、第 9 條 SSE 503、CLI `ui --port 0 --json`）。
 
 ## 驗證命令與結果
 
 | 命令 | 結果 |
 |---|---|
-| `node --test test/webui.test.mjs` | PASS（9/9） |
-| `node --test test/*.test.mjs` | PASS（116/116，16 檔） |
+| `node --test test/webui.test.mjs` | PASS（10/10） |
+| `node --test test/*.test.mjs` | PASS（117/117，16 檔） |
 | `node --check` 全部新增/修改 JS（src/webui、bin/hail.mjs、test/webui.test.mjs） | PASS |
 | CDP headless Chrome（live `hail ui`，3 視圖 + empty store） | PASS：標題 `hail ui — 觀測儀表板`、app 有內容、0 console errors |
 | `hail ui --home <nonexistent> --port 0 --json` | PASS：啟動成功、各 API 200、`store_exists:false`、目錄與 hail.db 未建立 |

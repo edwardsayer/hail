@@ -42,6 +42,7 @@ async function withServer(home, fn, opts = {}) {
     host: opts.host || "127.0.0.1",
     port: opts.port ?? 0,
     intervalMs: opts.intervalMs ?? 500,
+    pingIntervalMs: opts.pingIntervalMs ?? 15000,
   });
   const info = await app.listen();
   try {
@@ -459,7 +460,10 @@ test("hail ui protects loopback Host, same-origin, methods, and CSP", async () =
     assert.equal(wrongHost.status, 421);
     assert.equal(JSON.parse(wrongHost.body).code, "misdirected_request");
     const wrongPortHost = await requestRaw(new URL("/api/v1/health", url), { hostHeader: "127.0.0.1:9999" });
-    assert.equal(wrongPortHost.status, 200); // loopback host with another numeric port is still loopback
+    assert.equal(wrongPortHost.status, 421);
+    assert.equal(JSON.parse(wrongPortHost.body).code, "misdirected_request");
+    const bareHost = await requestRaw(new URL("/api/v1/health", url), { hostHeader: "localhost" });
+    assert.equal(bareHost.status, 200);
     const suffixHost = await requestRaw(new URL("/api/v1/health", url), { hostHeader: "localhost:4245.evil.tld" });
     // Node's HTTP parser rejects a syntactically invalid Host before our handler (400);
     // either way it must never be served as 200.
@@ -620,5 +624,29 @@ test("hail ui SSE pushes a messages delta when another process inserts a message
     controller.abort();
     await reader.cancel().catch(() => {});
   });
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("hail ui SSE emits ping and topology.sources reports machines truthfully", async () => {
+  const home = tempDir();
+  await withServer(home, async ({ url }) => {
+    const controller = new AbortController();
+    const response = await fetch(new URL("/api/v1/stream", url), { signal: controller.signal });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const deadline = Date.now() + 3000;
+    while (!text.includes("event: ping") && Date.now() < deadline) {
+      const item = await reader.read();
+      if (item.done) break;
+      text += decoder.decode(item.value, { stream: true });
+    }
+    assert.ok(text.includes("event: ping"), "ping event should arrive within the short ping interval");
+    controller.abort();
+    await reader.cancel().catch(() => {});
+
+    const topology = await (await fetch(new URL("/api/v1/topology", url))).json();
+    assert.equal(topology.sources.machines, "empty");
+  }, { pingIntervalMs: 120 });
   fs.rmSync(home, { recursive: true, force: true });
 });
