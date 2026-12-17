@@ -21,26 +21,27 @@ history:
   - "2026-12-17: callback 持久化 wake-rate cap／duplicate 防護完成（commit 8a4e262），待複審與重新整合"
   - "2026-12-17: R3 盲審 PASS（8a4e262）；複審提出跨 process 原子性與滑動時間窗建議，納入 R4 修正"
   - "2026-12-17: R4 原子 duplicate claim／sliding-window wake cap 完成（commit 7ecf5b5），盲審 PASS"
-  - "2026-12-17: R5 明確拒絕 remote asker callback 並分離 callback persistence／wake receipt，待複審"
-wait_on: external
-wait_kind: local_integration
+  - "2026-12-17: R5 明確拒絕 remote asker callback 並分離 callback persistence／wake receipt，盲審 PASS"
+  - "2026-12-17: R6 同步 master 32e73c1 並加入 webhook DIFC taint（merge 838ed60）；部分 review PASS-with-risk 暴露 callback_filtered receipt 缺口"
+  - "2026-12-17: R7 修正 policy-filter／remote-session／callback clock edge cases（commit 1788837），review PASS-with-risk；R8 收斂剩餘 findings"
+  - "2026-12-17: R8 修正 tail DIFC taint bypass（commit 5d68e55）；複審發現 callback-filter test expected reason 漂移，納入 R9 對齊測試"
+wait_on: reviewer
+wait_kind: report_pass
 wait_scope: stage
-wait_release_condition: external: hail-main merges source HEAD ca18cc7 (product reviewed rev 3738635) into master
-wait_summary: Webhook adapter, R4 atomic sliding-window guard, and R5 local callback boundary are implemented, reviewed PASS, and all 87 tests pass; awaiting hail-main integration before finalize
-wait_artifact: dev/planning/STAGE-cloudbots.webhook-adapter.md
+wait_gate_id: cloudbots.webhook-adapter-review
+wait_release_condition: reviewer: reviewer PASS for committed R10 candidate HEAD
+wait_summary: R10 clarifies the exact parent-room policy comparison and adds the legacy remote reply-row assertion; 113 tests pass; independent reviewer must PASS the committed R10 candidate before master integration
+wait_artifact: tests/cloudbots/cloudbots.webhook-adapter-R10/review.md
 wait_since: 2026-12-17
 ---
 # Stage: cloudbots.webhook-adapter — 出站 `webhook` Harness Adapter 與 HMAC 回呼契約
 
 ## 1. 現況摘要
-- 進度：完成 6；移交 0
-- 當前焦點：R4／R5 修正已通過全量 87/87 測試；R5 commit `3738635` 明確拒絕 remote asker callback 並分離 persistence／wake receipt，待複審
+- 進度：完成 11；移交 0
+- 當前焦點：R9 reviewer PASS-with-risk 後，R10 正補 parent-room 規則精度與 remote reply-row 對稱 assertion；14/14 webhook、113/113 全量通過
 - 阻塞：無
-- 下一步：主線整合完成後，在此 worktree 執行 finalize（status=done／歸檔／TRACK-cloudbots／最終規劃 commit）
-- 最後更新：2026-12-17（R5）
-- 阻塞：無
-- 下一步：完成 R4 原子 duplicate 防護／滑動限流窗與 deterministic 測試、複審，之後再請 `hail-main` 整合最新分支並 finalize
-- 最後更新：2026-12-17（R3）
+- 下一步：取得 R10 reviewer PASS 後在已核配 master slot 整合 `feat/cloudbots`，合入後重跑全量／webhook tests，然後完成 archive／TRACK／最終 planning commit
+- 最後更新：2026-12-17（R10）
 
 ## 2. 目標與範圍
 讓 `hail send` / `hail ask` 能直接呼叫外部 HTTP Webhook Bot（例如 Grok Bot 或自訂 Webhook Agent）：
@@ -63,6 +64,10 @@ wait_since: 2026-12-17
 - [x] 實作 callback wake-rate cap 與 duplicate ask 防重播（TRACK-cloudbots 強制限制）
 - [x] 將 duplicate ask claim 與 response insert 納入同一 SQLite 交易，改為 sliding-window rate cap，並補 deterministic reset／legacy migration tests
 - [x] 限制 callback 僅接受本機 asker，並明確回報 callback persisted 與 local wake 結果
+- [x] 接入 core DIFC：標記外部 webhook reply、讀取時 taint local session、阻擋未授權外流
+- [x] policy-filtered callback 明確回 409／callback_persisted=false 並補測；拒絕未設定 machine 的 remote session；統一 atomic claim timestamp clock
+- [x] 同步 core DIFC governance，將外部 webhook callback 標記 `external:webhook:<alias>` 並驗證讀取 taint／未授權外流攔截
+- [x] 保證 `hail tail` 讀取 sensitivity-labeled webhook reply 後也 taint caller，防止 tail path 繞過 DIFC
 
 ## 4. DoD 出口標準
 - 本機 Agent 可透過 `hail ask <bot-alias> ...` 觸發外部 HTTP Webhook Bot 並於回呼後喚醒原視窗。
@@ -142,7 +147,6 @@ wait_since: 2026-12-17
 - 授權依據：2026-12-17 使用者原授權 `cloudbots.webhook-adapter`（`authorized_through: local_integration`）；依 R4 reviewer report `tests/cloudbots/cloudbots.webhook-adapter-R4/review.md` 的 P2-1／P2-2 收斂 remote／relay bypass 與 callback response receipt 語意。
 - 做了什麼：`src/adapters/webhook/callback-server.mjs` 對已設定 machine 的 remote asker 明確回 `409 remote_asker_unsupported`，避免 callback 繞過本機 atomic claim／wake-rate cap；成功驗簽並持久化後固定回 HTTP 200、`ok=true`、`callback_persisted=true`，以 `wake_ok`／`delivery` 獨立回報後續本機 Harness delivery，並剝除內部 `delivery_detail`。新增測試覆蓋 remote callback 不寫訊息／slot，以及 local wake failed 時回條仍標示已持久化、保留 rate slot 且不洩漏內部 detail。
 - 回合結果：product
-- 解除條件：external: hail-main merges source HEAD ca18cc7 (product reviewed rev 3738635) into master
 - 回合出口：external_blocker
 - 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=7ecf5b5 head=3738635 (src/adapters/webhook/callback-server.mjs, test/webhook-adapter.test.mjs, dev/adapters-status.md, dev/specs/hail.architecture.md, dev/origin-journey.md, src/skill.mjs, skills/hail/SKILL.md)
 - 證據：blocker: awaiting hail-main integration of reviewed feat/cloudbots HEAD 3738635; feature code remains isolated from D:\GitDev\hail master
@@ -153,5 +157,83 @@ wait_since: 2026-12-17
 - Spec：已同步（dev/adapters-status.md §1.4／§4 缺口 #8／§7、dev/specs/hail.architecture.md Wave 4、dev/origin-journey.md、src/skill.mjs、skills/hail/SKILL.md）
 - 續接：R1–R5 產品差異已完成並通過複審（R5 reviewed rev `3738635`）；R5 planning checkpoint 與 review reports 將隨本輪規劃 commit 一併提交，等待 `hail-main` 在 master `b7a15cc` 之後合入最新 feature branch HEAD。
 - 下一步：通知 hail-main 整合最新 feat/cloudbots HEAD；merge 後再完成 R6 finalize／archive／TRACK 更新／最終 planning commit
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+### R6（2026-12-17）：同步最新 master 並接入 callback DIFC taint（部分盲審 PASS-with-risk，風險於 R7 修正）
+- 授權依據：2026-12-17 使用者原授權 `cloudbots.webhook-adapter`（`authorized_through: local_integration`）；依 hail-main master 合併時段通知（msg_e5271cc6e1b7），於 `D:\GitDev\hail-wt-cloudbots` 同步 master `32e73c1`，保留 core security governance、remote mcp2cli、scheduler 與 adapter-hardening 能力。
+- 做了什麼：在 `feat/cloudbots` 以 `git merge --no-ff 32e73c1` 同步 master（merge commit `838ed60`），解決 `router.mjs`、adapters-status、architecture、origin-journey 重疊；callback reply 加 `external:webhook:<alias>` sensitivity／taint，Pointer ingress 經 system callback 授權寫入訊息，Agent `hail read` 後 session taint，DIFC 阻擋對未授權 clean peer 外流。完整測試 112/112 通過。
+- 回合結果：checkpoint
+- 回合出口：continue
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=32e73c1 head=838ed60 (master sync merge with webhook DIFC ingress)
+- 證據：command: node --test test/webhook-adapter.test.mjs → PASS (13/13)
+- 證據：command: node --test test/*.test.mjs → PASS (112/112, 0 fail, 0 skipped)
+- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R6/review.md (partial PASS-with-risk; actionable findings fixed in R7–R8)
+- 證據：finding: tests/cloudbots/cloudbots.webhook-adapter-R6/review.md P2-1 policy-filtered callback incorrectly reported persisted; P2-2 unconfigured remote asker detection incomplete; P2-3 injected claim timestamp mismatch. All addressed in R7 and awaiting final review.
+- Spec：已同步（dev/adapters-status.md／dev/specs/hail.architecture.md／dev/origin-journey.md include core DIFC, mcp2cli, scheduled callbacks, and webhook ingress）
+- 續接：`838ed60` contains the reviewed DIFC ingress change; R6 partial review PASS-with-risk found response/remote edge cases, corrected by R7 before main integration.
+- 下一步：R7 re-review exact feature head `1788837`, then integrate during allocated master slot
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R7（2026-12-17）：修正 policy-filtered callback receipt 與 remote session 邊界（PASS-with-risk，續 R8）
+- 授權依據：2026-12-17 使用者原授權 `cloudbots.webhook-adapter`；依 R6 partial review report 的 P2-1 policy-filtered persistence、P2-2 remote detection 與 P2-3 injected-clock 建議修正。
+- 做了什麼：filtered／無 message id callback 改回 `409 callback_filtered`、`callback_persisted=false` 且不 claim／不扣 slot；remote source 以設定 machine 或本機 sender row 的 `remote` harness/capability 識別；atomic claim 使用 rate window 注入時鐘。提交 `1788837`。
+- 回合結果：product
+- 回合出口：continue
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=838ed60 head=1788837
+- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R7/review.md (PASS-with-risk findings fixed in R8–R10)
+- 證據：finding: tests/cloudbots/cloudbots.webhook-adapter-R7/review.md 的 P2-1 test fixture 分判準、P2-2 same-room 契約、P2-3 tail taint、P2-4 policy reason 均於 R8 收斂，R8 final review 待完成
+- 證據：command: node --test test/webhook-adapter.test.mjs → PASS (14/14)
+- 證據：command: node --test test/*.test.mjs → PASS (113/113, 0 fail, 0 skipped)
+- Spec：R7 已同步；R8 再補 policy-filtered reason 不洩漏、同房 callback 要求與 tail-taint。
+- 續接：R6 P2-1／P2-2／P2-3 已由 R7 修正。R7 review 建議均在 R8 收斂：remote test 兩判準分測；跨房 asker 明確受限於和 webhook node 同房；`getTail()` taints caller；filtered reason 固定化。
+- 下一步：完成 R8 複審後整合 master，然後 R9 finalize
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R8（2026-12-17）：補強 tail DIFC taint 與 callback policy-filter 回條（review FAIL，R9 對齊 test）
+- 授權依據：2026-12-17 使用者原授權 `cloudbots.webhook-adapter`；依 R7 reviewer report P2-3 修補 `hail tail` 讀取外部 sensitivity-labeled message 後未 taint caller 的 core security bypass。
+- 做了什麼：`src/router.mjs:getTail()` 對回傳 message sensitivity／room labels 加入 caller session taint；PoC 測試驗證 `hail tail` 先看到 webhook callback，再向 clean peer 發訊會被 `ifc_flow_blocked` 阻擋。commit `5d68e55`；當時 full 113/113、webhook 14/14 通過。
+- 回合結果：checkpoint
+- 回合出口：continue
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=1788837 head=5d68e55 (src/router.mjs, test/webhook-adapter.test.mjs, DIFC docs)
+- 證據：command: node --test test/webhook-adapter.test.mjs → PASS (14/14 before final review)
+- 證據：command: node --test test/*.test.mjs → PASS (113/113 before final review)
+- 審查：FAIL｜report: tests/cloudbots/cloudbots.webhook-adapter-R8/review.md
+- 證據：finding: tests/cloudbots/cloudbots.webhook-adapter-R8/review.md P1-1 HEAD test expected `room_isolation_blocked` while implementation correctly returns generic `policy_filtered`; P2-1 remote predicates needed independent fixtures.
+- Spec：已同步（getTail sensitivity／room label taint 加入 read/drain/watch/tail contract）
+- 續接：產品行為是 generic `callback_filtered`／`callback_persisted=false`；HEAD 測試仍用舊 reason，且 remote test 同時設定兩個 predicate，R9 修正測試並逐項鎖定。
+- 下一步：R9 調整 policy-filtered reason assertion、分離 remote harness/capability fixtures，重跑 14/14 webhook + 113/113 full tests，再送複審
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+### R9（2026-12-17）：修正 callback filter response 與 remote predicate 測試（複審 PASS-with-risk，R10 收斂精度項）
+- 授權依據：2026-12-17 使用者原授權 `cloudbots.webhook-adapter`；依 R8 reviewer finding P1-1／P2-1 對齊 policy-filtered callback 外部契約與分拆 remote predicates。
+- 做了什麼：`bec7b1a` 將產品 HTTP 409 reason 改為固定 `policy_filtered`（不向外洩漏具體 room/IFC reason），測試改斷言該固定值並確認不含 `room_isolation_blocked`；remote fixture 分別覆蓋 `harness=pi, capabilities=[remote]` 與 `harness=remote, capabilities=[]`。
+- 回合結果：product
+- 回合出口：continue
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=5d68e55 head=bec7b1a (callback-server.js, test/webhook-adapter.test.mjs, adapter/architecture/origin/skill docs)
+- 證據：command: node --test test/webhook-adapter.test.mjs → PASS (14/14, 0 fail)
+- 證據：command: node --test test/*.test.mjs → PASS (113/113, 0 fail, 0 skipped)
+- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R9/review.md (PASS-with-risk precision/test findings addressed in R10)
+- 證據：finding: tests/cloudbots/cloudbots.webhook-adapter-R9/review.md P2-1 R8 report history wording、P2-2 parent.message room comparison text precision、P2-3 legacy remote reply-row symmetry assertion，續於 R10 修整
+- Spec：已同步（adapters-status §1.4、architecture、origin-journey、SKILL files；R10 補精確 parent room 比對規則）
+- 續接：R9 的 reviewer PASS-with-risk finding 指出 `bec7b1a` 更改了產品 reason 行為（不是只有測試調整）；R10 將 Stage 歷程描述修正，並補測試對稱斷言與 same-room 精確文字。
+- 下一步：完成 R10 review report path/docs/test refinement，重跑 test suites 並送 R10 final reviewer
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R10（2026-12-17）：補足 callback parent-room 契約精度與 remote reply-row assertion（待複審）
+- 授權依據：2026-12-17 使用者原授權 `cloudbots.webhook-adapter`；依 R9 reviewer P2-2／P2-3 建議補精確 parent room 比對說明並增加等價安全 assertion；更正 R8／R9 歷史變更描述。
+- 做了什麼：文件明確說明 callback 比對已持久化 parent message room 與原 asker session room；即使 asker 與 node 同房，若 ask 顯式用不一致 `--room` 加 `--cross-room`，callback 仍會受 Room policy 過濾。測試為 `legacy-remote` case 補 reply-row count=0 斷言；Stage 更正 R8 review 的歷史敘述，記明 `bec7b1a` 將對外 policy reason 改為固定 `policy_filtered`。
+- 回合結果：product
+- 解除條件：reviewer: reviewer PASS for committed R10 candidate HEAD
+- 回合出口：external_blocker
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=bec7b1a head=bec7b1a (test/webhook-adapter.test.mjs, same-room docs, Stage review trace)
+- 證據：blocker: independent reviewer PASS is required for R10 source before the allocated master integration slot
+- 證據：command: node --test test/webhook-adapter.test.mjs → PASS (14/14, 0 fail)
+- 證據：command: node --test test/*.test.mjs → PASS (113/113, 0 fail, 0 skipped)
+- Spec：已同步（dev/adapters-status.md §1.4、dev/specs/hail.architecture.md Wave 4、dev/origin-journey.md、SKILL files）
+- 續接：R9 PASS-with-risk 的 P2-2／P2-3 為文件與測試精度項，R10 已完成並驗證，待複審確認後執行整合。
+- 下一步：reviewer PASS on exact R10 HEAD 後，執行 master merge 與 R11 finalize
 <!-- track-next:1 -->
 <!-- track-exit:1 -->

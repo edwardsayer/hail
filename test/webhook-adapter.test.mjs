@@ -1240,6 +1240,14 @@ test("webhook callback rejects configured remote askers before bypassing local r
     assert.equal(legacyResponse.json.code, "remote_asker_unsupported");
     assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
     assert.equal(getMessage(store.db, "legacy-remote-parent-message").replied_at, null);
+    assert.equal(
+      store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'legacy-remote-parent-message'").get().count,
+      0
+    );
+    assert.equal(
+      store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'legacy-remote-parent-message'").get().count,
+      0
+    );
 
   } finally {
     if (server) await server.close();
