@@ -15,7 +15,7 @@ import {
   setRoomPolicy,
 } from "../src/store.mjs";
 import { HailError, formatJsonError } from "../src/errors.mjs";
-import { normalizeDelegation } from "../src/policy.mjs";
+import { assertCanPeek, normalizeDelegation } from "../src/policy.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { resolveIdentity } from "../src/identity.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
@@ -32,7 +32,7 @@ import { startWebhookCallbackServer } from "../src/adapters/webhook/callback-ser
 import { isPeekDisabled, mergeHostHint } from "../src/adapters/harness/host-identity.mjs";
 import { createWorkspaceRegistry } from "../src/adapters/workspace/registry.mjs";
 import { formatPeekOutput, peekSession } from "../src/peek.mjs";
-import { addMachine, listMachines, removeMachine } from "../src/remote/machines.mjs";
+import { addMachine, getLocalMachineName, getMachine, listMachines, parseRemoteTarget, removeMachine } from "../src/remote/machines.mjs";
 import { runConnectServer, startRemoteRelay } from "../src/remote/connect.mjs";
 import { createTransportRegistry } from "../src/adapters/transport/registry.mjs";
 import {
@@ -78,6 +78,7 @@ Commands:
   read <id>                Fetch a specific message by message_id or unique prefix (--peek to inspect unread)
   msg <id>                 Inspect message or broadcast delivery receipt (strictly read-only)
   peek <target>            Read-only peer observation (transcript / --screen / activity; never wakes peer)
+                           <machine>/<agent> performs a remote { op: "peek" } over the configured transport
   drain                    Read unread messages (--mark-read to acknowledge)
   watch                    Wait for inbound messages (--once to exit on first batch)
   tail                     Inspect recent room messages
@@ -89,7 +90,7 @@ Commands:
   adapters                 List, install, or uninstall harness adapters (list | install <id> | uninstall <id>)
   workspaces               List, install, or uninstall workspace adapters (list | install <id> | uninstall <id>)
   machine                  Manage remote machines (add | ls | rm)
-                           add: --ssh <host> | --via <command> | --relay (peer dials in via connect --subscribe)
+                           add: --ssh <host> | --via <command> | --relay | --transport mcp --hub <hub>
   connect                  Start stdio NDJSON relay server or connect to peer
   transports               List transport adapters (list)
   webhook                  Manage HTTP Webhook Bot nodes (add | ls | rm | serve)
@@ -129,6 +130,9 @@ Global Options:
   --ssh <host>             With machine add: ssh host running hail connect
   --via <command>          With machine add: command spawning remote hail connect (stdio NDJSON)
   --relay                  With machine add: peer connects in via hail connect --subscribe; queue locally
+  --transport <id>         With machine add: transport adapter id (via | ssh | mcp)
+  --hub <name>             With machine add --transport mcp: mcp2cli hub/server name
+  --mcp2cli <cmd>          With machine add --transport mcp: mcp2cli command override (default HAIL_MCP2CLI or mcp2cli)
   --url <endpoint>         With webhook add: external bot HTTP(S) endpoint URL
   --callback-url <url>     With webhook add: callback URL advertised to the bot
   --hmac-secret-env <ENV>  With webhook add: env var holding the HMAC-SHA256 secret (never inline)
@@ -222,6 +226,9 @@ async function main() {
       ssh: { type: "string" },
       via: { type: "string" },
       relay: { type: "boolean", default: false },
+      transport: { type: "string" },
+      hub: { type: "string" },
+      mcp2cli: { type: "string" },
       url: { type: "string" },
       "callback-url": { type: "string" },
       "hmac-secret-env": { type: "string" },
@@ -321,11 +328,20 @@ async function main() {
         ssh: values.ssh,
         via: values.via,
         relay: values.relay,
+        transport: values.transport,
+        hub: values.hub,
+        mcp2cli: values.mcp2cli,
         explicitHome: values.home,
       });
       output(m, values.json, (x) =>
         `Added machine ${x.name} (${
-          x.relay ? "relay: peer connects with --subscribe" : x.via ? `via: ${x.via}` : `ssh: ${x.ssh}`
+          x.transport === "mcp"
+            ? `mcp: hub=${x.hub}`
+            : x.relay
+              ? "relay: peer connects with --subscribe"
+              : x.via
+                ? `via: ${x.via}`
+                : `ssh: ${x.ssh}`
         })`
       );
       return;
@@ -338,7 +354,15 @@ async function main() {
           : rows
               .map(
                 (m) =>
-                  `- ${m.name}: ${m.relay ? "relay (connect --subscribe)" : m.via ? `via=${m.via}` : `ssh=${m.ssh}`} [${m.status}]`
+                  `- ${m.name}: ${
+                    m.transport === "mcp"
+                      ? `mcp hub=${m.hub}`
+                      : m.relay
+                        ? "relay (connect --subscribe)"
+                        : m.via
+                          ? `via=${m.via}`
+                          : `ssh=${m.ssh}`
+                  } [${m.status}]`
               )
               .join("\n")
       );
@@ -591,6 +615,9 @@ async function main() {
       lines.push(
         `hooks: claude=${r.hooks.claude.status} codex=${r.hooks.codex.status} agy=${r.hooks.antigravity.status} pi=${r.hooks.pi.exists ? (r.hooks.pi.version_drift ? `drift(${r.hooks.pi.bridge_version})` : `ok(${r.hooks.pi.bridge_version})`) : "missing"}`
       );
+      lines.push(
+        `optional: mcp2cli=${r.optional?.mcp2cli?.available ? "available" : "missing"} (${r.optional?.mcp2cli?.command || "-"})`
+      );
       for (const s of r.sessions) {
         const issueSuffix = s.issues.length ? ` (${s.issues.join("; ")})` : "";
         lines.push(`session: ${s.name} (${s.session_id}) [${s.harness}] mode=${s.mode} live=${s.liveness.live}/${s.liveness.reason}${issueSuffix}`);
@@ -696,28 +723,70 @@ async function main() {
     }
     let res;
     let callerSessionId = "";
-    const ro = openReadOnlyStore(values.home);
-    try {
-      if (!ro.exists || !ro.db) {
-        throw new HailError(`Target session not found: ${target}`, {
-          code: "target_not_found",
+    const remoteTarget = parseRemoteTarget(target);
+    const remoteMachine = remoteTarget ? getMachine(remoteTarget.machine, values.home) : null;
+    if (remoteTarget && remoteMachine) {
+      // 跨機唯讀觀測：先本地 assertCanPeek（writer／--no-peek 委託邊界），再經 transport 送 { op: "peek" }。
+      const ro = openReadOnlyStore(values.home);
+      try {
+        const callerSession =
+          ro.exists && ro.db && identity?.session_id ? getSession(ro.db, identity.session_id) : null;
+        assertCanPeek(callerSession);
+        callerSessionId = callerSession?.session_id || "";
+      } finally {
+        ro.close();
+      }
+      const transports = createTransportRegistry();
+      const rpcRes = await transports.send(
+        remoteMachine.name,
+        {
+          op: "peek",
+          from: identity?.name || "",
+          fromSession: identity?.session_id || "",
+          fromHarness: identity?.harness || "",
+          fromMachine: getLocalMachineName(),
+          extra: {
+            target: remoteTarget.target,
+            screen: Boolean(values.screen),
+            lines: Number(values.lines) || 40,
+            limit: Number(values.limit) || 8,
+            callerSession: identity?.session_id || null,
+            redact: isPeekDisabled(process.env),
+          },
+        },
+        { explicitHome: values.home, machine: remoteMachine }
+      );
+      if (!rpcRes.ok) {
+        throw new HailError(rpcRes.error || `Remote peek failed on ${remoteMachine.name}`, {
+          code: rpcRes.code || "remote_peek_failed",
           retryable: false,
         });
       }
-      const callerSession = identity?.session_id ? getSession(ro.db, identity.session_id) : null;
-      callerSessionId = callerSession?.session_id || "";
-      res = await peekSession(ro.db, target, {
-        screen: values.screen,
-        lines: Number(values.lines) || 40,
-        limit: Number(values.limit) || 8,
-        hostHintDir,
-        harnessRegistry: registry,
-        workspaceRegistry,
-        callerSession,
-        env: process.env,
-      });
-    } finally {
-      ro.close();
+      res = rpcRes.result;
+    } else {
+      const ro = openReadOnlyStore(values.home);
+      try {
+        if (!ro.exists || !ro.db) {
+          throw new HailError(`Target session not found: ${target}`, {
+            code: "target_not_found",
+            retryable: false,
+          });
+        }
+        const callerSession = identity?.session_id ? getSession(ro.db, identity.session_id) : null;
+        callerSessionId = callerSession?.session_id || "";
+        res = await peekSession(ro.db, target, {
+          screen: values.screen,
+          lines: Number(values.lines) || 40,
+          limit: Number(values.limit) || 8,
+          hostHintDir,
+          harnessRegistry: registry,
+          workspaceRegistry,
+          callerSession,
+          env: process.env,
+        });
+      } finally {
+        ro.close();
+      }
     }
     if (!res.peek_disabled && Array.isArray(res.target_sensitivity_labels) && res.target_sensitivity_labels.length > 0 && callerSessionId) {
       const wStore = openStore(values.home);

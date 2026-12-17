@@ -82,40 +82,44 @@ const child = spawn(process.execPath, [cliPath, ...rest], { stdio: "inherit" });
 child.on("exit", (code) => process.exit(code ?? 0));
 `;
 
-test("transport registry lists ssh/via/reserved mcp and resolves machines by config", async () => {
-  const registry = createTransportRegistry();
-  const list = registry.list();
-  const byId = Object.fromEntries(list.map((r) => [r.id, r]));
-  assert.deepEqual(Object.keys(byId).sort(), ["mcp", "ssh", "via"]);
-  assert.equal(byId.ssh.available, true);
-  assert.equal(byId.via.available, true);
-  assert.equal(byId.mcp.available, false);
-  assert.equal(byId.mcp.reserved, true);
-  assert.match(byId.mcp.reason, /mcp2cli-transport/);
-
-  assert.equal(registry.resolve({ name: "a", ssh: "host" }).id, "ssh");
-  assert.equal(registry.resolve({ name: "b", via: "cmd" }).id, "via");
-  assert.equal(registry.resolve({ name: "c", relay: true, transport: "relay" }), null);
-  assert.equal(registry.resolve({ name: "d", transport: "mcp" }).id, "mcp");
-
-  const unknown = await registry.send("nope", { op: "send", text: "x" });
-  assert.equal(unknown.ok, false);
-  assert.equal(unknown.status, "unreachable");
-  assert.match(unknown.error, /Unknown machine/);
-
-  // ssh/via 無 cursor backlog，誠實回報不支援（cursor 保留）
-  const sync = await registry.get("ssh").syncSince("cursor-42");
-  assert.equal(sync.supported, false);
-  assert.equal(sync.cursor, "cursor-42");
-  assert.deepEqual(sync.messages, []);
-
-  const mcpHealth = await registry.get("mcp").healthCheck("hub");
-  assert.equal(mcpHealth.ok, false);
-  assert.equal(mcpHealth.status, "unavailable");
-
-  // CLI `hail transports list --json` 與 registry 一致
+test("transport registry lists ssh/via/mcp and resolves machines by config", async () => {
+  const prevMcp = process.env.HAIL_MCP2CLI;
   const home = makeTempDir("hail-transports-cli-");
+  process.env.HAIL_MCP2CLI = path.join(home, "no-such-mcp2cli");
   try {
+    const registry = createTransportRegistry();
+    const list = registry.list();
+    const byId = Object.fromEntries(list.map((r) => [r.id, r]));
+    assert.deepEqual(Object.keys(byId).sort(), ["mcp", "ssh", "via"]);
+    assert.equal(byId.ssh.available, true);
+    assert.equal(byId.via.available, true);
+    // mcp 為選配（mcp2cli）：此測試環境指定不存在的 mcp2cli → unavailable，但不影響 ssh/via
+    assert.equal(byId.mcp.available, false);
+    assert.equal(byId.mcp.reserved, false);
+    assert.match(byId.mcp.reason, /mcp2cli/);
+
+    assert.equal(registry.resolve({ name: "a", ssh: "host" }).id, "ssh");
+    assert.equal(registry.resolve({ name: "b", via: "cmd" }).id, "via");
+    assert.equal(registry.resolve({ name: "c", relay: true, transport: "relay" }), null);
+    assert.equal(registry.resolve({ name: "d", transport: "mcp" }).id, "mcp");
+
+    const unknown = await registry.send("nope", { op: "send", text: "x" });
+    assert.equal(unknown.ok, false);
+    assert.equal(unknown.status, "unreachable");
+    assert.match(unknown.error, /Unknown machine/);
+
+    // ssh/via 無 cursor backlog，誠實回報不支援（cursor 保留）
+    const sync = await registry.get("ssh").syncSince("cursor-42");
+    assert.equal(sync.supported, false);
+    assert.equal(sync.cursor, "cursor-42");
+    assert.deepEqual(sync.messages, []);
+
+    addMachine({ name: "hub", transport: "mcp", hub: "testhub", explicitHome: home });
+    const mcpHealth = await registry.healthCheck("hub", { explicitHome: home });
+    assert.equal(mcpHealth.ok, false);
+    assert.equal(mcpHealth.status, "unavailable");
+
+    // CLI `hail transports list --json` 與 registry 一致
     const out = execFileSync(
       process.execPath,
       [CLI_PATH, "transports", "list", "--json", "--home", home],
@@ -124,6 +128,8 @@ test("transport registry lists ssh/via/reserved mcp and resolves machines by con
     const parsed = JSON.parse(out);
     assert.deepEqual(parsed.map((r) => r.id).sort(), ["mcp", "ssh", "via"]);
   } finally {
+    if (prevMcp === undefined) delete process.env.HAIL_MCP2CLI;
+    else process.env.HAIL_MCP2CLI = prevMcp;
     cleanupDirs([home]);
   }
 });

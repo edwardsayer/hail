@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostHintFileName } from "./adapters/harness/host-identity.mjs";
+import { inspectMcp2cli } from "./adapters/transport/mcp.mjs";
 import { evaluateSessionLiveness, openReadOnlyStore, resolveHomeDir } from "./store.mjs";
 
 const PKG_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../package.json");
@@ -320,12 +321,24 @@ export function runDoctor({
       [hooks.claude, hooks.codex, hooks.antigravity].some((h) => h.status === "warn") ||
       liveSessions.some((s) => s.issues.length > 0);
 
+    // 選配外部 Transport：mcp2cli 未安裝只停用 mcp transport，不影響本機、ssh、via（不計入 warn／error）。
+    const mcp2cliInfo = inspectMcp2cli({ env });
+    const optional = {
+      mcp2cli: {
+        available: mcp2cliInfo.available,
+        command: mcp2cliInfo.command,
+        binary: mcp2cliInfo.binary,
+        reason: mcp2cliInfo.reason || null,
+      },
+    };
+
     return {
       ok: !hasError,
       status: hasError ? "error" : hasWarn ? "warn" : "ok",
       cli_version: cliVersion,
       storage,
       hooks,
+      optional,
       sessions: liveSessions,
     };
   } finally {

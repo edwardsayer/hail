@@ -79,12 +79,13 @@ pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` �
 |---|---|---|---|
 | `ssh` | `machine add <name> --ssh <host>` | send / relay / health | ✅ `rpcOverStdio`（`hail connect` stdio NDJSON）、指數退避重連（ping 握手確認）與 `healthCheck()`；`syncSince` 不支援（即時串流） |
 | `via` | `machine add <name> --via <command>` | send / relay / health | ✅ 同上（本機子行程測試補齊覆蓋） |
-| `mcp` | `machine add <name> --transport mcp` | — | 🚧 預留：`available=false`，實際 `mcp2cli` 整合屬 `remote.mcp2cli-transport` |
+| `mcp` | `machine add <name> --transport mcp --hub <hub>`（可選 `--mcp2cli <cmd>` 或 `HAIL_MCP2CLI`） | send / relay / sync / health | ✅ `mcp2cli` 選配外部 CLI：`events poll --cursor` 離線補收 + `events stream` 常駐（不走 daemon）、`room_send`、`room_ack`（`fetched_by_agent` 後回傳）、`events heartbeat`；`~/.hail/relays/<hub>.json` 保存 `last_cursor`／`pending_acks`；未安裝時僅停用 mcp；`hail doctor` 於 `optional.mcp2cli` 回報選配狀態 |
 | `relay`（machine 屬性 `relay: true`） | `machine add <name> --relay` | （不撥號） | ✅ `dispatchMessage` 寫入本地 `queued_at_relay` 佇列，等對方 `hail connect --subscribe <name>` 取走（推送時記 `relayed_at`） |
 
 - 程式位置：`src/adapters/transport/`（`registry.mjs`、`ssh.mjs`、`mcp.mjs`、`machines.mjs`、`connect-server.mjs`、`loop-guard.mjs`）；`src/remote/connect.mjs` 與 `src/remote/machines.mjs` 保留為向後相容層。
-- `hail transports list` 列出 adapter 與可用性；`hail machine ls` 顯示 relay 型 machine。
-- 遠端仍**不交換 presence**（缺口 #6）；`who` 看不到遠端 session。
+- `hail transports list` 列出 adapter 與可用性；`hail machine ls` 顯示 relay／mcp 型 machine。
+- 跨機唯讀觀測：`hail peek <machine>/<agent>` 經 ssh/via `{ op: "peek" }`（mcp transport 尚未提供 peek）；Hub 入站訊息強制 Pointer Envelope 門鈴 + `external:mcp:<hub>` DIFC taint。
+- 遠端仍**不交換 presence**（缺口 #6）；`mcp` 以 `events heartbeat` 推送輕量邏輯在線名單，`who` 仍只列本機 session。
 
 ## 3. 實際喚醒結果（harness × workspace）
 
