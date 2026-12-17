@@ -27,23 +27,24 @@ history:
   - "2026-12-17: R8 修正 tail DIFC taint bypass（commit 5d68e55）；複審發現 callback-filter test expected reason 漂移，納入 R9 對齊測試"
   - "2026-12-17: R10 PASS-with-risk；Stage diff/review trace 與重複 assertion 於 R11 收斂"
   - "2026-12-17: R11 Stage reviewer rows／diff evidence 與 test duplicate cleanup 完成（test commit f6c3a7f）；reviewer 提醒 summary stale，納入 R12 修正"
+  - "2026-12-18: R12/R13 summary review PASS-with-risk；R14 對齊歷史產品 revision 與 diff evidence path"
 wait_on: reviewer
 wait_kind: report_pass
 wait_scope: stage
 wait_gate_id: cloudbots.webhook-adapter-review
-wait_release_condition: reviewer: reviewer PASS for R13 Stage checkpoint
-wait_summary: R13 corrects the stale product-revision/current-head summary and records the R12 Stage and R11 report paths without self-referencing a checkpoint commit; review must PASS before requesting a new master slot
-wait_artifact: tests/cloudbots/cloudbots.webhook-adapter-R13/review.md
+wait_release_condition: reviewer: reviewer PASS for R14 Stage trace correction
+wait_summary: R14 reconciles the reviewer report with the current Stage text, corrects the R12 summary/evidence and the R13 narrative; reviewer PASS is required before requesting a new master slot
+wait_artifact: tests/cloudbots/cloudbots.webhook-adapter-R14/review.md
 wait_since: 2026-12-18
 ---
 # Stage: cloudbots.webhook-adapter — 出站 `webhook` Harness Adapter 與 HMAC 回呼契約
 
 ## 1. 現況摘要
 - 進度：完成 11；移交 0
-- 當前焦點：R12 checkpoint review PASS-with-risk；feature 已同步 master `32e73c1`（merge `838ed60`），產品修正涵蓋 `1788837`／`5d68e55`／`bec7b1a`，R12 planning checkpoint 已提交；113/113 全量與 14/14 webhook 測試通過
-- 阻塞：master 合併時段已由 hail-main 撤回，需 R13 review PASS 後重新申請
-- 下一步：修正 Stage 摘要與 R12 diff evidence 後 reviewer 複核；PASS 後重新申請 master slot，核配前不寫 `D:\GitDev\hail`
-- 最後更新：2026-12-18（R13）
+- 當前焦點：R13 checkpoint review PASS-with-risk 已記錄；R14 正更正歷史 trace 與 R12 evidence path。master `32e73c1` 已同步於 merge `838ed60`，產品修正 revisions 為 `1788837`／`5d68e55`／`bec7b1a`，113/113 full 與 14/14 webhook tests 通過
+- 阻塞：master merge slot 已撤回，需 R14 reviewer PASS 後重新申請
+- 下一步：完成 R14 trace／path 修正並取得 reviewer PASS，再向 `hail-main` 申請新 master slot；核配前不寫 `D:\GitDev\hail`
+- 最後更新：2026-12-18（R14）
 
 ## 2. 目標與範圍
 讓 `hail send` / `hail ask` 能直接呼叫外部 HTTP Webhook Bot（例如 Grok Bot 或自訂 Webhook Agent）：
@@ -257,31 +258,48 @@ wait_since: 2026-12-18
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
 
-### R12（2026-12-18）：更新現況摘要並準備重新申請 master slot（複審 PASS-with-risk，R13 修正追溯精度）
+### R12（2026-12-18）：更新現況摘要並準備重新申請 master slot（複審 PASS-with-risk，R13/R14 修正追溯精度）
 - 授權依據：2026-12-17 使用者核准 `cloudbots.webhook-adapter` 至 local integration；依 R11 reviewer finding 更新 Stage 現況／續接文字，不擴大產品範圍。
-- 做了什麼：提交 R12 planning checkpoint 與 R11 report（`497dcf9`），更新當時 §1 摘要、記錄 master slot 已撤回，並標記 R6–R11 中間 review 歷程。
+- 做了什麼：提交 R12 planning checkpoint 與 R11 report（`497dcf9`）；當時 §1 摘要記錄 master `32e73c1`／merge `838ed60`、產品 code revisions `1788837`／`5d68e55`／`bec7b1a`，並說明等待新 master slot。
 - 回合結果：docs
 - 審查：PASS-with-risk｜report: tests/cloudbots/cloudbots.webhook-adapter-R12/review.md
 - 回合出口：continue
-- 證據：document: dev/planning/STAGE-cloudbots.webhook-adapter.md#1-現況摘要 (R12 summary checkpoint)
-- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R11/review.md (R11 PASS-with-risk; Stage §1 summary stale finding)
-- 證據：command: track_status --check --track cloudbots --stage cloudbots.webhook-adapter → PASS (warnings: intermediate PASS-with-risk reports)
+- 證據：document: dev/planning/STAGE-cloudbots.webhook-adapter.md#1-現況摘要 (summary reflects product revisions and current slot state)
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=e8e7a78 head=497dcf9 (dev/planning/STAGE-cloudbots.webhook-adapter.md, dev/tests/cloudbots/cloudbots.webhook-adapter-R11/review.md)
+- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R11/review.md (R11 PASS-with-risk; stale summary finding)
+- 證據：command: track_status --check --track cloudbots --stage cloudbots.webhook-adapter → PASS (intermediate PASS-with-risk warnings)
 - Spec：無影響（R12 只改 Stage checkpoint／report，不改產品規格）
-- 續接：R12 reviewer PASS-with-risk 指出 §1 漏列 `1788837`／`bec7b1a` 產品修正、checkpoint hash 落後及 R12 diff evidence 漏 R11 report；R13 修正並重新複審。
-- 下一步：R13 摘要列出精確產品修正／master sync、避免 live HEAD 自指，補 R12 diff path；review PASS 後重新申請 master slot
+- 續接：R12 review 的 §1 product revision／checkpoint trace finding 由 R13/R14 核對與修正。
+- 下一步：R13/R14 修正追溯資料後完成 final Stage reviewer，再申請 master slot
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
 
-### R13（2026-12-18）：修正 summary 與 diff evidence 精度（待複審）
-- 授權依據：2026-12-17 使用者授權 `cloudbots.webhook-adapter` 至 local_integration；依 R12 reviewer findings 修正 Stage 摘要／diff evidence，保留 master slot 撤回限制。
-- 做了什麼：§1 摘要列出產品修正 commits `1788837`／`5d68e55`／`bec7b1a` 與 master sync `838ed60`，不宣稱 live HEAD；R12 diff evidence 將 R11 review report 列入實際 path set；保留 R6–R12 review artifact／判詞原樣。
+### R13（2026-12-18）：核對 R12 summary 與 reviewer findings（複審 PASS-with-risk，精度修正續 R14）
+- 授權依據：2026-12-17 使用者授權 `cloudbots.webhook-adapter` 至 local_integration；依 R12 reviewer findings 核對 §1 product revision／checkpoint 說明及 R12 evidence path。
+- 做了什麼：R13 reviewer report PASS-with-risk；R13 修正 §1，列出產品 revisions `1788837`／`5d68e55`／`bec7b1a` 且不寫 live HEAD。reviewer 指出 R12 `做了什麼` 尚需重述完整 revision list，並建議 R12 diff row 精確列出 Stage＋R11 report；R14 完成兩項追溯修正。
 - 回合結果：docs
-- 解除條件：reviewer: reviewer PASS for R13 Stage checkpoint
+- 審查：PASS-with-risk｜report: tests/cloudbots/cloudbots.webhook-adapter-R13/review.md
+- 回合出口：continue
+- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R13/review.md（R12 trace／summary 精度 findings）
+- 證據：document: dev/planning/STAGE-cloudbots.webhook-adapter.md#R12-R13
+- Spec：無影響（僅 Stage evidence／摘要修正）
+- 續接：R13 report 的 P2-1／P2-2／P2-3 已逐條核對 repo 現況；R14 保留可定位的 R12 diff range 並更正文案。
+- 下一步：R14 reviewer PASS 後向 hail-main 申請新 master slot
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R14（2026-12-18）：更正 R12/R13 trace 並整理最終複審前狀態（待複審）
+- 授權依據：2026-12-17 使用者核准 `cloudbots.webhook-adapter` 至 local_integration；依 R12/R13 reviewer reports 的 Stage accuracy findings 更正文案與 path refs。
+- 做了什麼：R12 `做了什麼` 改列 R7／R8／R9 產品 revisions `1788837`／`5d68e55`／`bec7b1a` 與 R12 checkpoint `497dcf9`；新增歷史 diff evidence `e8e7a78..497dcf9`（Stage＋R11 report 兩檔）；R13 summary／R12 diff-path 敘述依實際路徑修正；R10 report path 與 R9/R10 review rows 核對齊全。
+- 回合結果：docs
+- 解除條件：reviewer: reviewer PASS for R14 Stage trace correction
 - 回合出口：external_blocker
-- 證據：document: dev/planning/STAGE-cloudbots.webhook-adapter.md#1-現況摘要 (product rev and current integration status)
-- 證據：blocker: master slot remains withdrawn; new slot requested only after R13 reviewer PASS
-- Spec：無影響（Stage summary／evidence correction only）
-- 續接：修正已落 worktree，待 track check 與 R13 reviewer；未重新核配 slot 前不操作 `D:\GitDev\hail`。
-- 下一步：R13 exact checkpoint reviewer PASS 後向 hail-main 申請新 master merge slot
+- 證據：document: dev/planning/STAGE-cloudbots.webhook-adapter.md#R12-R14 (corrected product history and evidence references)
+- 證據：blocker: master slot remains withdrawn; after R14 reviewer PASS, request a new exclusive slot from hail-main before writing master
+- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R12/review.md（R12 summary review）
+- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R13/review.md（R13 summary trace review）
+- Spec：無影響（planning trace correction only）
+- 續接：R14 修正後 Stage summary 與 evidence refs 已保存於 worktree，待 exact checkpoint review；未核配 master slot 前不寫 master。
+- 下一步：R14 reviewer PASS 後向 hail-main 申請新 master slot，再同步最新 master 並整合
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
