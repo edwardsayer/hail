@@ -220,6 +220,8 @@ export function parseOrcaTerminalReadOutput(raw, maxLines = 40) {
       user_draft_present: userDraftPresent,
       status: typeof term.status === "string" ? term.status : "",
       screen_source: typeof term.source === "string" ? term.source : "screen",
+      connected: term.connected !== false,
+      writable: term.writable !== false,
     };
   } catch {
     return { ok: false, source: "unavailable", lines: [], truncated: false, reason: "invalid JSON from orca terminal read" };
@@ -287,6 +289,16 @@ export function parseOrcaAgentReadOutput(raw, maxEntries = 20) {
 export const orcaWorkspaceAdapter = {
   id: "orca",
   supportsDraftWait: false,
+  supportsPtyMacro: true,
+  canRunPtyMacro(session) {
+    const rawTarget = String(session?.workspace_target || "").trim();
+    const rawSessionId = String(session?.session_id || "").trim();
+    const isChat =
+      session?.id_source === "env:ORCA_AGENT_SESSION_ID" ||
+      rawTarget.startsWith("orca_session_id:") ||
+      rawSessionId.startsWith("orca_session_id:");
+    return !isChat && Boolean(rawTarget);
+  },
   detect({ env = process.env }) {
     if (env.ORCA_TAB_ID || env.ORCA_PANE_KEY || env.ORCA_TERMINAL_HANDLE || env.ORCA_AGENT_SESSION_ID) {
       return {
@@ -368,11 +380,56 @@ export const orcaWorkspaceAdapter = {
       return { ok: false, source: "unavailable", lines: [], truncated: false, reason: err?.message || "orca terminal read failed" };
     }
   },
+  async sendPtyInput(session, text, { submit = true, exec = execFileSync, binary, env = process.env } = {}) {
+    if (!this.canRunPtyMacro(session)) {
+      return { ok: false, reason: "orca target does not support PTY macro delivery" };
+    }
+    if (env !== process.env && exec === execFileSync && binary === undefined) {
+      return { ok: false, reason: "synthetic env disabled orca spawn" };
+    }
+    const orcaBin = binary !== undefined ? binary : resolveOrcaBinary(env);
+    if (!orcaBin) {
+      return { ok: false, reason: "orca binary not found" };
+    }
+    const run = (args) =>
+      exec(orcaBin, args, {
+        encoding: "utf8",
+        timeout: ORCA_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: ORCA_MAX_BUFFER,
+        env,
+      });
+    try {
+      const listOut = run(["terminal", "list", "--include-visual-layouts", "--json"]);
+      const handle = resolveOrcaLiveTerminalHandle(listOut, session.workspace_target);
+      if (!handle) {
+        return { ok: false, reason: "orca terminal handle not connected or not found" };
+      }
+      const args = ["terminal", "send", "--terminal", handle, "--text", String(text ?? "")];
+      if (submit) args.push("--enter");
+      args.push("--json");
+      const raw = run(args);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.ok === false) {
+            return { ok: false, reason: parsed.error || "orca terminal send returned ok=false" };
+          }
+        } catch {
+          // non-JSON output still accepted
+        }
+      }
+      return { ok: true, handle, detail: `orca terminal send (${handle})` };
+    } catch (err) {
+      return { ok: false, reason: err?.message || "orca terminal send failed" };
+    }
+  },
 };
 
 export const oscWorkspaceAdapter = {
   id: "osc",
   supportsDraftWait: false,
+  supportsPtyMacro: false,
   detect({ env = process.env }) {
     if (env.TERM_PROGRAM || env.WT_SESSION || process.stdout.isTTY) {
       return {
