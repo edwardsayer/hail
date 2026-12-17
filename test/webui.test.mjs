@@ -290,6 +290,9 @@ test("hail ui API keeps an uninitialized HAIL_HOME empty and exposes all routes 
     assert.equal(topology.hosts.length, 1);
     assert.equal(topology.hosts[0].host_id, "this-host");
     assert.equal(topology.hub.available, false);
+    assert.equal(topology.sources.cloudbots, "unavailable");
+    assert.ok(topology.cloudbots.every((bot) => bot.available === false));
+    assert.ok(topology.edges.filter((edge) => edge.kind === "serves").every((edge) => edge.status === "unavailable"));
     assert.equal(fs.existsSync(home), false);
     assert.equal(fs.existsSync(path.join(home, "hail.db")), false);
   });
@@ -370,11 +373,13 @@ test("hail ui redacts secrets, withholds restricted and labeled bodies, and neve
     assert.equal(topology.hub.available, false);
     assert.equal(topology.cloudbots.length, 4);
     const webhookBot = topology.cloudbots.find((bot) => bot.id === "cloudbot:webhook");
-    assert.equal(webhookBot.available, true);
+    assert.equal(webhookBot.available, false);
     assert.equal(webhookBot.configured_count, 0);
     assert.deepEqual(webhookBot.aliases, []);
-    assert.ok(topology.cloudbots.filter((bot) => bot.id !== "cloudbot:webhook").every((bot) => bot.available === false));
+    assert.match(webhookBot.reason, /no webhook nodes configured/);
+    assert.ok(topology.cloudbots.every((bot) => bot.available === false));
     assert.ok(topology.cloudbots.filter((bot) => bot.id !== "cloudbot:webhook").every((bot) => bot.reason.includes("not implemented")));
+    assert.equal(topology.sources.cloudbots, "unavailable");
     const edgeIds = new Set([
       ...topology.hosts.map((h) => h.id),
       topology.hub.id,
@@ -828,5 +833,37 @@ test("hail ui SSE emits ping and topology.sources reports machines truthfully", 
     const topology = await (await fetch(new URL("/api/v1/topology", url))).json();
     assert.equal(topology.sources.machines, "empty");
   }, { pingIntervalMs: 120 });
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("hail ui SSE does not resend topology every tick when relay state has an age_ms field", async () => {
+  const home = tempDir();
+  seedHome(home);
+  fs.mkdirSync(path.join(home, "relays"), { recursive: true });
+  fs.writeFileSync(path.join(home, "relays", "cloud-hub.json"), JSON.stringify({
+    hub: "cloud-hub",
+    machine: "edge-mcp",
+    last_cursor: "c-2000",
+    pending_acks: [],
+    updated_at: Date.now() - 5000,
+  }));
+  await withServer(home, async ({ url }) => {
+    const controller = new AbortController();
+    const response = await fetch(new URL("/api/v1/stream", url), { signal: controller.signal });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline) {
+      const item = await reader.read();
+      if (item.done) break;
+      text += decoder.decode(item.value, { stream: true });
+    }
+    const topologyEvents = text.split("event: topology").length - 1;
+    assert.equal(topologyEvents, 1, "topology should only be pushed in the initial snapshot");
+    assert.ok(text.includes("event: ping"));
+    controller.abort();
+    await reader.cancel().catch(() => {});
+  }, { intervalMs: 500, pingIntervalMs: 300 });
   fs.rmSync(home, { recursive: true, force: true });
 });

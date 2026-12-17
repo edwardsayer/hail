@@ -142,7 +142,7 @@ function buildTimeline(m) {
     { key: "relayed_at", name: "relayed_at", label: "已中繼", at: m.relayed_at ?? null, reached: relayed },
     { key: "accepted", name: "accepted_by_transport", label: "已受理", at: m.accepted_at, reached: m.accepted_at != null },
     { key: "fetched", name: "fetched_by_agent", label: "已取用", at: m.fetched_at, reached: m.fetched_at != null },
-    { key: "room_ack", name: "room_ack", label: "Hub 已確認", at: null, reached: m.room_ack_reached === true },
+    { key: "room_ack", name: "room_ack", label: "room_ack（推導）", at: null, reached: m.room_ack_reached === true },
     { key: "replied", name: "replied", label: "已回覆", at: m.replied_at, reached: m.replied_at != null },
   ];
 }

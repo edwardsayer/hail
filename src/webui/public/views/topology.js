@@ -526,7 +526,7 @@ function DrawerBody({ sel }) {
         <${Row} k="transport_kind"><span class="tag tag-mono">${h.transport_kind}</span></${Row}>
         ${h.hub ? html`<${Row} k="hub"><span class="mono">${h.hub}</span></${Row}>` : null}
         ${h.reachable !== undefined ? html`<${Row} k="reachable">${h.reachable === null ? "未知（未探測）" : h.reachable ? "true" : "false"}</${Row}>` : null}
-        ${h.relay ? html`<${Row} k="relay"><span class="mono">cursor ${h.relay.last_cursor || "—"} · pending_ack ${h.relay.pending_ack_count} · age ${Math.round((h.relay.age_ms || 0) / 1000)}s</span></${Row}>` : null}
+        ${h.relay ? html`<${Row} k="relay"><span class="mono">cursor ${h.relay.last_cursor || "—"} · pending_ack ${h.relay.pending_ack_count} · age ${h.relay.age_ms == null ? "—" : `${Math.round(h.relay.age_ms / 1000)}s`}</span></${Row}>` : null}
         ${h.ssh ? html`<${Row} k="ssh"><span class="mono">${h.ssh}</span></${Row}>` : null}
         ${
           h.transport_kind === "via"
@@ -591,7 +591,7 @@ function DrawerBody({ sel }) {
         <${Row} k="protocol"><span class="tag tag-mono">${sel.node.protocol}</span></${Row}>
         <${Row} k="available">${sel.node.available ? "true" : "false"}</${Row}>
         ${sel.node.configured_count != null ? html`<${Row} k="configured_count"><span class="mono">${sel.node.configured_count}</span></${Row}>` : null}
-        ${sel.node.aliases?.length ? html`<${Row} k="aliases"><span class="mono">${sel.node.aliases.join(", ")}</span></${Row}>` : null}
+        <${Row} k="aliases"><span class="mono">${sel.node.aliases?.length ? sel.node.aliases.join(", ") : "—"}</span></${Row}>
         <${Row} k="rate_limit"><span class="mono">${sel.node.rate_limit ?? "—"}</span></${Row}>
         <${Row} k="reason"><span class="mono">${sel.node.reason || "—"}</span></${Row}>
       </dl>`;

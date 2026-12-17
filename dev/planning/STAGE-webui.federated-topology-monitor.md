@@ -21,11 +21,11 @@ history:
 # Stage: webui.federated-topology-monitor — 跨網聯邦拓蹼、Relay 游標與 Cloudbots 狀態監控
 
 ## 1. 現況摘要
-- 進度：完成 4；移交 0（R1 實作與測試完成，待盲審）
-- 當前焦點：R1 完成 telemetry／topology UI／八階 timeline／測試；待盲審與 drift 核對
+- 進度：完成 4；移交 0（R1 實作、初審 PASS-with-risk、R2 修正完成，待複審）
+- 當前焦點：R2 已修 P1（SSE age_ms 每 tick 推播）與 P2；待複審 PASS 後記錄審查／漂移清單
 - 阻塞：無
-- 下一步：派盲審 reviewer → 修正 → 申請序列化 master 合併時段 → finalize
-- 最後更新：2026-12-17（R1）
+- 下一步：盲審複審 → 申請 sequence master 合併時段 → finalize
+- 最後更新：2026-12-17（R2）
 
 ## 2. 目標與範圍
 將 `hail ui` 從本機單機擴充為完整的跨機／跨雲觀測面：
@@ -63,3 +63,16 @@ history:
 - 下一步：派盲審 reviewer → 修正 findings → 記錄審查行／漂移清單 → 申請 hail-main 序列化合併時段 → 合入 `D:\GitDev\hail` 全量驗證 → finalize 歸檔 → 回報 [track-finalize 完工] 並釋放合併時段
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
+
+### R2（2026-12-17）：盲審 findings 修正（受審基底 `eb1fed3`）
+- 授權依據：同 R1（2026-12-17 22:39 使用者指令「cloudbots，webui -- 續作」）；限制同 R1。
+- 做了什麼：修正 P1（`server.mjs` `semanticPayload` 遞迴忽略 `age_ms` 差異指紋，relay 狀態存在時 SSE 不重送 `topology`；新增測試；spec §3.8 補述）；P2（`configured_count` 改 `listWebhooks().length`；`cloudbot:webhook.available` 需 adapter 且有配置，空狀態誠實降級；UI relay age null-safe、aliases 空顯示「—」；deployment relays 文案改「未連線」；`room_ack` 標籤改「推導」；spec 範例與 §6.3 4×2 欄補述）。初審報告保存為 `review-round1.md`。
+- 回合結果：product
+- 回合出口：continue
+- 證據：command: `node --test test/webui.test.mjs` → PASS (12/12)
+- 證據：command: `node --test test/*.test.mjs` → PASS (123/123, 17 files)
+- 證據：report: dev/tests/webui/federated-topology-monitor-R1/review-round1.md（初審 PASS-with-risk）
+- 證據：report: dev/tests/webui/federated-topology-monitor-R1/report.md（R2 修正紀錄）
+- Spec：已同步（§3.3 cloudbots 空狀態／範例、§3.8 差異指紋、§6.3 4×2 欄、§8 A10 空狀態）
+- 續接：dev/planning/STAGE-webui.federated-topology-monitor.md#5-輪次記錄；待複審 PASS → 記審查行／漂移清單 → 申請 master 合併時段
+- 下一步：派 reviewer 複審新 rev → 修正殘留 → 記 `審查：PASS` 與 `漂移清單` → 向 hail-main 申請序列化合併時段 → 合入／全量驗證／finalize → 回報完工並釋放時段

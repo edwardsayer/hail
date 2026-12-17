@@ -199,10 +199,12 @@ sessions（不再有跨欄的 session→harness／session→workspace 邊），e
       "configured_count": 0, "aliases": [], "rate_limit": null },
     { "id": "cloudbot:duet", "kind": "cloudbot", "label": "Claude Duet (MCP Tasks)", "protocol": "MCP Tasks",
       "available": false, "status": "unavailable",
-      "reason": "cloudbots.claude-duet-mcp-tasks not implemented" },
+      "reason": "cloudbots.claude-duet-mcp-tasks not implemented",
+      "configured_count": 0, "aliases": [], "rate_limit": null },
     { "id": "cloudbot:muse", "kind": "cloudbot", "label": "Muse Bot", "protocol": "polling",
       "available": false, "status": "unavailable",
-      "reason": "cloudbots.muse-bot-bridge not implemented" }
+      "reason": "cloudbots.muse-bot-bridge not implemented",
+      "configured_count": 0, "aliases": [], "rate_limit": null }
   ],
   "edges": [
     { "from": "host:this-host", "to": "hub", "kind": "relay", "status": "active", "label": "cursor c-1042",
@@ -229,7 +231,7 @@ sessions（不再有跨欄的 session→harness／session→workspace 邊），e
   - **session 物件**：唯讀 `SELECT * FROM sessions`（不經 `listSessions()`），逐列 `evaluateSessionLiveness()`；`status` ∈ `live`｜`busy`｜`offline`（`busy`：DB `status` ∈ `thinking|tool|busy`）；無歸屬 workspace 的 session 歸入 `osc` 或 `workspace_type || ""` 容器（MVP 保證四容器齊全，無 session 時 `sessions: []`）。
   - **gateway（Hybrid Local Gateway，選配）**：`present`（是否配置／存在）、`optional:true`、`mode:"relay+webui"`、`status` ∈ `ok`｜`degraded`｜`offline`｜`unavailable`、`cursor`（上次同步的 Hub 游標，未配置時 `null`）、`queued_at_relay`（離線時暫存等待 relay 的訊息數）。runtime 對接來源屬 Gateway 實作範圍；只投影這些欄位，原始設定不整包透傳；檔案不存在時 `present:false, status:"unavailable", cursor:null, queued_at_relay:0`，且**不得建立該檔**。
 - **hub**：Cloud Relay Hub 節點狀態由本機 `~/.hail/relays/*.json` 游標狀態檔推導（feature-detect，不主動探測）：`available` = 至少存在一個可解析 relay 狀態檔；`status` = `ok`｜`unavailable`；`cursor` = 最新（`updated_at` 最大）relay 的 `last_cursor`；`updated_at`／`age_ms` = 該 relay 的更新時間與距今年齡；`reason` 不可用時為 `no relay cursor files under ~/.hail/relays`（若 `machines.json` 有 mcp/hub 機器設定但尚無狀態檔，reason 註明 `mcp hub configured but no relay cursor state under ~/.hail/relays yet`）；可用時 `reason:null`。
-- **cloudbots**：固定四節點 — `Webhook`（HTTP Webhook）、`OpenAI Dot (MCP Events)`、`Claude Duet (MCP Tasks)`、`Muse Bot`（polling）。`cloudbot:webhook` 之 `available` 依 harness registry 是否註冊 `webhook` adapter（`cloudbots.webhook-adapter` 已實作）；並附 `configured_count`（`~/.hail/webhooks.json` 節點數）與 `aliases`（僅 alias 名稱，依字母排序；不外洩 endpoint／auth env 名稱）。其餘三節點維持 `available:false`，`reason` 指向對應 stage（`cloudbots.openai-dot-mcp-events`／`cloudbots.claude-duet-mcp-tasks`／`cloudbots.muse-bot-bridge` `not implemented`）。`rate_limit`：目前 hail 無配額資料來源，固定 `null`（不以假資料呈現）。
+- **cloudbots**：固定四節點 — `Webhook`（HTTP Webhook）、`OpenAI Dot (MCP Events)`、`Claude Duet (MCP Tasks)`、`Muse Bot`（polling）。每節點皆帶 `available`／`status`／`reason`／`configured_count`／`aliases`／`rate_limit`。`cloudbot:webhook` 之 `available` 需 **harness registry 註冊 `webhook` adapter 且 `~/.hail/webhooks.json` 至少配置一個節點**（`configured_count > 0`）；`configured_count` 為 `~/.hail/webhooks.json` 條目數，`aliases` 為節點 alias 名稱（過濾空值、依字母排序；不外洩 endpoint／auth env 名稱）；未註冊 adapter → `reason:"webhook harness adapter not registered"`，已註冊但零配置 → `available:false`、`reason:"webhook adapter available but no webhook nodes configured (~/.hail/webhooks.json)"`（誠實空狀態，`sources.cloudbots:"unavailable"`、`serves` 邊 `unavailable`）。其餘三節點維持 `available:false`，`reason` 指向對應 stage（`cloudbots.openai-dot-mcp-events`／`cloudbots.claude-duet-mcp-tasks`／`cloudbots.muse-bot-bridge` `not implemented`）。`rate_limit`：目前 hail 無配額資料來源，固定 `null`（不以假資料呈現）。
 - **edges**：三類：
   - `host→hub`（`kind:"relay"`）：`status` 依主機 `offline`→`offline`；Hub 可用且（Gateway `ok` 或 host 有配對 `relay` 狀態）→`active`；其餘→`unavailable`；`label` 於 `active` 為 `cursor <c>`（`host.relay.last_cursor` 優先，其次 `gateway.cursor`）、於離線且有 queue 時為 `queued_at_relay ×N`、其餘空字串。`cursor` 欄位同上來源。
   - `hub→cloudbot`（`kind:"serves"`）：`status` 依 cloudbot `available`；`label` 為 protocol。
@@ -347,7 +349,7 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
 | `loop_guard` | 同 3.6 payload |
 | `ping` | `{ "generated_at": … }`，每 15000 ms |
 
-- **差異推播**：伺服器每 `--interval` 重算各通道快照，只有內容變更（穩定 JSON 字串比對）才送該通道事件；`ping` 獨立計時。重連（`Last-Event-ID`）一律重送完整快照，不承諾 delta。
+- **差異推播**：伺服器每 `--interval` 重算各通道快照，只有內容變更（穩定 JSON 字串比對）才送該通道事件；`ping` 獨立計時。比對指紋遞迴忽略時變衍生欄位 `age_ms`（事件 payload 仍帶最新值），因此 relay 狀態存在時不會每 tick 重送 `topology`。重連（`Last-Event-ID`）一律重送完整快照，不承諾 delta。
 - **上限**：最多 8 條並行 stream；超過 → `503 stream_limit_reached`（JSON 錯誤形狀）。連線關閉／錯誤即釋放，不留計時器。
 - SSE 只讀、不寫入，任何事件都不得觸發 DB 寫入或 `markMessageRead`。
 
@@ -448,7 +450,7 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
 - **左列**（主清單）：訊息列表，可篩選 全部／ask／廣播／pointer 模式／狀態，可依 id 前綴搜尋；每列：`from_name → to_name`、狀態 chip、`envelope_mode`、相對時間、`broadcast` 圖示。
 - **右側明細**：
   - 回條 metadata：`message_id`、`ask_id`、`reply_to_id`、`room`、`envelope_mode`、`delivery_status`、`expects_reply`、`receipt_detail`、`text_excerpt`（受限房顯示 `text_withheld` 鎖頭）。
-  - **八階時間軸 stepper**：`sent → queued → queued_at_relay → relayed_at → accepted_by_transport → fetched_by_agent → room_ack → replied`，每階顯示 `at` 或「—」；未達階段灰階（`room_ack` 無本機時戳，顯示「—」並以 `room_ack_reached` 標記 reached）。
+  - **八階時間軸 stepper**：`sent → queued → queued_at_relay → relayed_at → accepted_by_transport → fetched_by_agent → room_ack → replied`，每階顯示 `at` 或「—」；未達階段灰階（`room_ack` 無本機時戳，顯示「—」並以 `room_ack_reached` 標記 reached；標籤為「room_ack（推導）」）。八階以 4 欄 × 2 列呈現，每列第 4 階截斷連接線。
   - **Hop budget 電平**：`hop_count / max_hops`，`exhausted` 顯示 Loop Guard 斷路警示。
   - **廣播選取**：`status_counts` 長條＋每位收件者一列（`to_name`、狀態 chip、timeline 摘要）；`total` 對齊。
   - **Loop Guard 面板**：`suppressions` 表（broadcast_id、recipient、sender、建立時間、`reply_used_at` 狀態：待回覆／已放行），並列出 `loop_guard_budget === "exhausted"` 的訊息。需明示「即時攔截事件不落盤，MVP 只顯示抑制現況與 hop 預算」。
@@ -485,7 +487,7 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
 - **A7 零寫入**：完成一次全端點快照＋3 個 SSE tick 後，DB 檔案 mtime／WAL 內容與 `sessions.status` 未被本伺服器改動（尤其不得把 stale session 標成 offline）。
 - **A8 降級**：無 `schedules` 表時 `/api/v1/schedules` 回 `available:false` 與 `reason`；注入含 `schedules` 表的 fixture DB 後回 `items[]`。無 `relays/` 時 `/api/v1/relays` 回 `available:false` 與 `reason`；有 relay 狀態檔時每筆投影 `{hub, machine, last_cursor, updated_at, age_ms, pending_ack_count}`（不外洩 `pending_acks` 清單）。
 - **A9 回歸**：`node --test test/*.test.mjs` 全數通過（新增測試覆蓋 A1–A8）。
-- **A10 拓蹼 v2 形狀**：`/api/v1/topology` 回傳 `hosts[]`（`this-host` 固定存在，含四個 `workspaces[]` 容器與 `sessions[]`、`reachable`）、`hub`、`cloudbots[4]`、`edges[]`（每 host 一條 `relay`、每 cloudbot 一條 `serves`、host 直連 `direct`）；`edges` 的端點必命中文中 id。`gateway.present:false` 的 host 亦必須出現 `relay` 邊；只有 `machines.json` 設定、無 gateway 快照／relay 狀態時 direct edge 標 `unavailable`（有 gateway 快照則 `online`→`active`、`offline`→`offline`）；無 `gateway.json` 時 `gateway.present:false` 且不得建立該檔。`hub` 無 relay 狀態檔時 `available:false`＋`reason`，有狀態檔時 `available:true`、`cursor` 取最新 `last_cursor`、`age_ms` 為更新距今；edges 與節點不論可用與否皆完整出現。
+- **A10 拓蹼 v2 形狀**：`/api/v1/topology` 回傳 `hosts[]`（`this-host` 固定存在，含四個 `workspaces[]` 容器與 `sessions[]`、`reachable`）、`hub`、`cloudbots[4]`、`edges[]`（每 host 一條 `relay`、每 cloudbot 一條 `serves`、host 直連 `direct`）；`edges` 的端點必命中文中 id。`gateway.present:false` 的 host 亦必須出現 `relay` 邊；只有 `machines.json` 設定、無 gateway 快照／relay 狀態時 direct edge 標 `unavailable`（有 gateway 快照則 `online`→`active`、`offline`→`offline`）；無 `gateway.json` 時 `gateway.present:false` 且不得建立該檔。`hub` 無 relay 狀態檔時 `available:false`＋`reason`，有狀態檔時 `available:true`、`cursor` 取最新 `last_cursor`、`age_ms` 為更新距今；edges 與節點不論可用與否皆完整出現。無 `~/.hail/webhooks.json` 配置時 `cloudbot:webhook` 為 `available:false`（reason 指向未配置）、`serves` 邊 `unavailable`、`sources.cloudbots:"unavailable"`（誠實空狀態）。
 - **A11 無原始 via 外洩**：回應不含 machines 的 raw `via` 字串、`remoteCmd` 或 gateway 內部欄位鍵（遞迴掃描鍵名與值）。
 - **A12 DIFC body 最嚴邊界**：`room_acl.restricted=true`、room sensitivity labels 非空，或訊息 `sensitivity_labels_json` 非空時，`include=body` 仍不回 `text`；API 僅回 `text_withheld:true` 與 `text_excerpt:null`。
 - **A13 聯邦拓蹼與跨網時間軸**：存在 `machines.json`（含 mcp/hub 機器）、`gateway.json` hosts 快照與 `relays/<hub>.json` 時：`hub.available:true` 且 `cursor` 為最新 `last_cursor`；mcp host 帶 `hub` 與配對 `relay`（`last_cursor`／`pending_ack_count`），其 relay edge `active`；gateway 快照 `offline` 的 host `status:"offline"`、relay edge `offline` 且 label `queued_at_relay ×N`、direct edge `offline`；`cloudbot:webhook` `available:true`、`configured_count`／`aliases` 反映 `~/.hail/webhooks.json`（不外洩 endpoint／env 名），其餘三 cloudbot `available:false` 且 reason 指向對應 stage；`timeline` 固定八階且 `room_ack.reached` 依 relay `pending_acks` 反推（id 仍在 pending → false；已 fetched 且不在 pending → true）；`room_ack_reached` 同時出現在單筆與列表投影；`pending_acks` id 清單不得外洩。
@@ -517,7 +519,7 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
   - `hail ui` 唯讀伺服器：`src/webui/telemetry.mjs`（唯讀投影、脫敏、迴圈防護、SSE 快照）、`src/webui/server.mjs`（`node:http` GET/HEAD、Host/Origin/CSP 護欄、8 條 SSE 上限）、`src/webui/public/`（正式三視圖 Topbar Tabs 前端；vendored preact/htm；無情境切換器）、`bin/hail.mjs ui [--port --host --open --interval --home]`、`test/webui.test.mjs`。
   - `deployment` 投影直接呼叫 `runDoctor()`（5 秒快取）；`topology` 自建唯讀 `SELECT` + `evaluateSessionLiveness()`（不呼叫 `listSessions()`）；`messages`/`messages/{id}` 使用 `getTail()`／`inspectReceipt()` 後投影；`loop-guard` 讀 `broadcast_suppressions`。
   - 安全邊界：`include=body` 僅在 `global`、room policy 非 restricted、且訊息無 `sensitivity_labels` 時回全文；`text_excerpt` 固定 120 code point + 秘密遮蔽；machines raw `via`／`remoteCmd`、hosts hint `csrf_token`/`ls_address`、gateway 內部欄位皆不外洩。
-- **聯邦對齊（federated-topology-monitor）**：`remote.mcp2cli-transport`（`~/.hail/relays/*.json` 游標狀態）、`remote.cloud-relay-hub`（`hail-hub` 服務）與 `cloudbots.webhook-adapter`（`~/.hail/webhooks.json`、harness registry `webhook` adapter）均已併入 master 並被本 spec 對接：`hub` 狀態由 relay 狀態檔 feature-detect 推導（`available`／`cursor`／`age_ms`／`reason`），mcp host 附 `hub` 與配對 `relay` 投影，`cloudbot:webhook` 反映 adapter 存在與 `configured_count`／`aliases`；`timeline` 擴為八階並加入 `room_ack` 推導；`room_ack_reached` 加入回條投影。`schedules` 表（`core.scheduled-callback-macro`）已由對應 stage 提供，以 feature-detect 回 `available:true`／metadata 或 `available:false + reason`。
+- **聯邦對齊（federated-topology-monitor）**：`remote.mcp2cli-transport`（`~/.hail/relays/*.json` 游標狀態）、`remote.cloud-relay-hub`（`hail-hub` 服務）與 `cloudbots.webhook-adapter`（`~/.hail/webhooks.json`、harness registry `webhook` adapter）均已併入 master 並被本 spec 對接：`hub` 狀態由 relay 狀態檔 feature-detect 推導（`available`／`cursor`／`age_ms`／`reason`），mcp host 附 `hub` 與配對 `relay` 投影，`cloudbot:webhook` 反映 adapter 與配置狀態（`available` 需 adapter 且 `configured_count>0`；`aliases` 僅名稱）與 `configured_count`；`timeline` 擴為八階並加入 `room_ack` 推導；`room_ack_reached` 加入回條投影；SSE 差異指紋忽略時變 `age_ms`，relay 狀態存在時不每 tick 重送 `topology`。`schedules` 表（`core.scheduled-callback-macro`）已由對應 stage 提供，以 feature-detect 回 `available:true`／metadata 或 `available:false + reason`。
 - **未實作／仍待後續 stage**：`cloudbots.openai-dot-mcp-events`、`cloudbots.claude-duet-mcp-tasks`、`cloudbots.muse-bot-bridge` 尚未實作；對應 cloudbot 節點維持 `available:false` 並以虛線呈現。Local Gateway process 尚未實作，`~/.hail/gateway.json` 存在時僅投影衍生欄位（含 `hosts.<host_id>` 遠端快照）。`rate_limit` 無配額資料來源，固定 `null`。
 - **已知限制**：
   - 廣播即時攔截事件未落盤 → Loop Guard 面板僅呈現 suppression＋hop 預算（§3.6）。

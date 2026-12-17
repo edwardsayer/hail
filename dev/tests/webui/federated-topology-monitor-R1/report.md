@@ -25,18 +25,25 @@
 
 | 指令 | 結果 |
 |---|---|
-| `node --test test/webui.test.mjs` | PASS（11/11） |
-| `node --test test/*.test.mjs` | PASS（122/122，17 檔） |
+| `node --test test/webui.test.mjs` | PASS（12/12） |
+| `node --test test/*.test.mjs` | PASS（123/123，17 檔） |
 | `node --check src/webui/telemetry.mjs`（及修改之 public JS） | PASS |
 | `node dev/prototypes/webui-dashboard/selfcheck.mjs` | PASS（160/0，REV `65bc398b8f54` 未變） |
 
 ## DoD 對照
 
 - **遠端節點或 Hub 斷線時，UI 誠實呈現降級／離線狀態而不阻塞本機面板**：gateway 快照 `offline` → host `status:"offline"`、relay edge `offline`（label `queued_at_relay ×N`）、direct edge `offline`；無 relay 狀態檔 → hub `available:false`＋`reason`、edges 仍完整 `unavailable` 虛線；WebUI 不主動 spawn ssh／mcp2cli 探測，請求不阻塞。
-- **`node --test test/*.test.mjs` 全數通過**：122/122 PASS。
+- **`node --test test/*.test.mjs` 全數通過**：123/123 PASS。
 
 ## 已知限制／後續
 
 - `room_ack` 無本機時戳，僅由 relay `pending_acks` 推導（relay 狀態檔缺失時退回 false）。
 - `cloudbots.openai-dot-mcp-events`／`claude-duet-mcp-tasks`／`muse-bot-bridge` 仍未實作，節點維持 `available:false`；`rate_limit` 無資料來源固定 `null`。
 - 本階段可見文字與時間軸階段數相對鎖定原型 v2 有 spec 授權的演進（federated 階段需求），待盲審與 drift 記錄。
+
+## R2（2026-12-17）：盲審修正
+
+初審（rev `eb1fed3`）結果 PASS-with-risk：1 P1＋4 P2。已修正：
+- **P1**：`server.mjs` `semanticPayload` 差異指紋遞迴忽略時變欄位 `age_ms`（事件 payload 仍帶最新值），relay 狀態存在時 SSE 不再每 tick 重送 `topology`；新增測試鎖住；spec §3.8 補述。
+- **P2**：`configured_count` 改用 `listWebhooks(homeDir).length`（不再因 alias 缺失漏算）；`cloudbot:webhook` 之 `available` 需 adapter 註冊且 `configured_count > 0`（未配置時 available:false、`serves` edge unavailable、`sources.cloudbots:"unavailable"`，誠實空狀態），spec §3.3/§8 A10 同步；UI host drawer relay age null-safe、cloudbot aliases 空清單顯示「—」；deployment 延伸來源 relays 文案「未實作」→「未連線」；`room_ack` 階段標籤改「room_ack（推導）」；spec §3.3 範例補齊 duet/muse 欄位、§6.3 補八階 4×2 欄說明。
+- 修正後：`test/webui.test.mjs` 12/12 PASS；全量 123/123 PASS；報告與 STAGE 同步。

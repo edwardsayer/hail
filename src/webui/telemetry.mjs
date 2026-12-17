@@ -366,14 +366,17 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, harnessReg
     };
   });
   const hosts = [localHost, ...remoteHosts];
-  const webhookAliases = (() => {
+  const webhookNodes = (() => {
     try {
-      return listWebhooks(homeDir).map((node) => redactText(node.alias || "")).filter(Boolean).sort();
+      return listWebhooks(homeDir);
     } catch {
       return [];
     }
   })();
+  const webhookConfigured = webhookNodes.length;
+  const webhookAliases = webhookNodes.map((node) => redactText(node.alias || "")).filter(Boolean).sort();
   const hasWebhookAdapter = Boolean(harnessRegistry && harnessRegistry.list().some((item) => item.id === "webhook"));
+  const webhookAvailable = hasWebhookAdapter && webhookConfigured > 0;
   const hub = {
     id: "hub",
     kind: "hub",
@@ -396,10 +399,14 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, harnessReg
         kind: "cloudbot",
         label: cloudbot.label,
         protocol: cloudbot.protocol,
-        available: hasWebhookAdapter,
-        status: hasWebhookAdapter ? "ok" : "unavailable",
-        reason: hasWebhookAdapter ? null : "webhook harness adapter not registered",
-        configured_count: webhookAliases.length,
+        available: webhookAvailable,
+        status: webhookAvailable ? "ok" : "unavailable",
+        reason: webhookAvailable
+          ? null
+          : !hasWebhookAdapter
+            ? "webhook harness adapter not registered"
+            : "webhook adapter available but no webhook nodes configured (~/.hail/webhooks.json)",
+        configured_count: webhookConfigured,
         aliases: webhookAliases,
         rate_limit: null,
       };

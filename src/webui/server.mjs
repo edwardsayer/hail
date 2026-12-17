@@ -163,7 +163,8 @@ function sendPlain(req, res, status, text, extra = {}) {
 function semanticPayload(payload) {
   const copy = { ...payload };
   delete copy.generated_at;
-  return JSON.stringify(copy);
+  // 時變衍生欄位（age_ms）不參與差異指紋：relay 狀態存在時不應每 tick 重送 topology。
+  return JSON.stringify(copy, (key, value) => (key === "age_ms" ? undefined : value));
 }
 
 function streamEvent(client, eventName, payload) {
