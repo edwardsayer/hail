@@ -3,7 +3,11 @@ schema_version: 2
 track: remote
 tags: [hail, remote, mcp2cli, cursor, relay, peek]
 stage: mcp2cli-transport
-status: backlog
+status: doing
+worktree: D:\GitDev\hail-wt-remote
+branch: feat/remote
+authorized_through: local_integration
+authorization_ref: "2026-12-17 17:24 使用者指令「遠端軌啟動授權：remote.mcp2cli-transport -- 核准」"
 specs:
   - specs/proposals/cloud-relay-and-mcp-federation-proposal.md
   - specs/proposals/peer-inspection-and-activity-proposal.md
@@ -12,15 +16,16 @@ depends_on:
   - core.security-difc-governance
 history:
   - "2026-12-17: 自 dev/backlog.md Wave 4 #8 與 cloud-relay 提案 §4.2 階段二轉換立案"
+  - "2026-12-17: 17:24 使用者核准啟動，轉 doing；前置依賴已併入 master 3929f90"
 ---
 # Stage: remote.mcp2cli-transport — `mcp2cli` 傳輸整合、離線游標續傳與跨網回條
 
 ## 1. 現況摘要
-- 進度：完成 0；移交 0
-- 當前焦點：待 `remote.transport-abstraction` 與 `core.security-difc-governance` 完成
-- 阻塞：依賴 `remote.transport-abstraction` 與 `core.security-difc-governance`
-- 下一步：獲授權轉為 `todo` 後，實作 `src/adapters/transport/mcp.mjs` 與本地游標持久化機制
-- 最後更新：2026-12-17
+- 進度：完成 5；移交 0
+- 當前焦點：已交付、待整合（R1 完成 `mcp` transport、游標續傳、`room_ack`、Pointer+DIFC taint、跨機 `peek`；`91fd228` on `feat/remote`）
+- 阻塞：無（主線整合待 hail-main 核配序列化合併時段；本終端不直接寫 `D:\GitDev\hail`）
+- 下一步：向 hail-main 申請序列化 master 合併時段 → 合入後補整合證據並 finalize（status=done／歸檔／TRACK 更新／planning commit）
+- 最後更新：2026-12-17（R1）
 
 ## 2. 目標與範圍
 打通本機 `hail` 透過外部 `mcp2cli`（MCP `2026-07-28` + `SEP-3415`）與遠端 MCP Server 互通及離線補收：
@@ -36,13 +41,37 @@ history:
 - Mock `mcp2cli` NDJSON 測試 harness 設計
 
 ## 3. 工項清單
-- [ ] 實作 `src/adapters/transport/mcp.mjs`（`events poll` + `events stream` + `room_send` + `room_ack`）
-- [ ] 實作 `~/.hail/relays/<hub>.json` 游標持久化與 `message_id` 冪等去重寫入
-- [ ] 遠端入站強制 Pointer Envelope 門鈴與 DIFC taint 標記，及 `fetched_by_agent` 觸發 `room_ack`
-- [ ] 跨機 `{ op: "peek" }` 支援與受 `HAIL_PEEK_DISABLE=1`／DIFC 委託邊界約束
-- [ ] 以模擬 MCP `2026-07-28` Server 完成 PoC-2（斷線離線 → 重連補收不漏不重）自動化驗收
+- [x] 實作 `src/adapters/transport/mcp.mjs`（`events poll` + `events stream` + `room_send` + `room_ack`；外加 `events heartbeat` 與 `syncSince`／`healthCheck`；不走 `mcp2cli daemon`）
+- [x] 實作 `~/.hail/relays/<hub>.json` 游標持久化與 `message_id` 冪等去重寫入（tmp+rename 原子寫入；`dispatchMessage({messageId})` 去重回 `duplicate`）
+- [x] 遠端入站強制 Pointer Envelope 門鈴與 DIFC taint 標記（`external:mcp:<hub>`），及 `fetched_by_agent` 觸發 `room_ack`（`--peek` 不觸發）
+- [x] 跨機 `{ op: "peek" }` 支援與受 `HAIL_PEEK_DISABLE=1`／DIFC 委託邊界約束（`hail peek <machine>/<agent>`）
+- [x] 以模擬 MCP `2026-07-28` Server 完成 PoC-2（斷線離線 → 重連補收不漏不重）自動化驗收（`test/mcp2cli-transport.test.mjs`）
 
 ## 4. DoD 出口標準
 - 未安裝 `mcp2cli` 的環境下，所有現有本機與 `ssh` 指令維持 100% 正常與 `hail doctor` 明確回報選配狀態。
 - 離線期間累積訊息於重連後全數依 cursor 補收且 `INSERT OR IGNORE` 零重複，喚醒本機 idle Agent 並回傳 `room_ack`。
 - `node --test test/*.test.mjs` 全數通過。
+
+## 5. 輪次記錄
+
+### R1（2026-12-17）：`mcp` Transport 整合、離線游標續傳、`room_ack` 與跨機 `peek`（已交付、待整合）
+- 授權依據：2026-12-17 17:24 使用者指令「遠端軌啟動授權：remote.mcp2cli-transport -- 核准」（authorized_through: local_integration）；track-master 協調訊息 msg_7908ba3a7610 指示於 `D:\GitDev\hail-wt-remote`（`feat/remote`）接手，先同步 master `3929f90`。
+- 做了什麼：
+  - `src/adapters/transport/mcp.mjs`：實作 `mcp` Transport（`send`／`startRelay`／`syncSince`／`healthCheck`），以外部選配 `mcp2cli` 直接消費 NDJSON（`events poll --cursor`、`events stream --cursor`、`room_send`（stdin JSON）、`room_ack`、`events heartbeat`），**不走** `mcp2cli daemon`；兩段式啟動（poll 排空 backlog → stream 常駐）、串流退出即指數退避重連回到 poll；`inspectMcp2cli()`／`commandOnPath()` 純路徑掃描判斷是否安裝。`~/.hail/relays/<hub>.json` 以 tmp+rename 原子保存 `last_cursor`／`pending_acks`，每則訊息處理後落盤。
+  - Hub 入站：`dispatchMessage` 新增 `messageId`／`createdAt`（`messageId` 冪等去重：已存過回 `duplicate` 只推游標不重寫不重喚；`createdAt` 保留 Hub 排序）；`connect.mjs` relay 層對 mcp 入站強制 `deliveryMode: "pointer"`、sender 標記 `external:mcp:<hub>` taint（`allowIfcOverride` 使訊息 `sensitivity_labels` 落盤並於目標 `read`/`drain` 累加自身 `taint_labels`）；`lookupMessage`／`presence` callback 傳入 transport：`fetched_at` 非空（`fetched_by_agent`）才呼叫 `room_ack`（`--peek` 不觸發），定期心跳同步輕量在線名單。
+  - 跨機 `{ op: "peek" }`：`connect-server.mjs` 新增 `peek` op（遠端 `peekSession` + `HAIL_PEEK_DISABLE` 紅線 + `target_not_found` 等錯誤碼回傳）；`ssh.mjs` `send` 支援 `envelopeMeta.extra` 與失敗 `code` 透傳；`bin/hail.mjs` `hail peek <machine>/<agent>` 先本地 `assertCanPeek`（`writer`／`--no-peek` 委託邊界）再經 Transport 送 `{op:"peek", target, screen, lines, limit, callerSession, redact}`，回傳結果照本地規則施加 taint。
+  - `machines.mjs`／CLI：`machine add --transport mcp --hub <hub> [--mcp2cli <cmd>]`；`machine ls` 顯示 mcp 型；`hail transports list` mcp 不再是 reserved。`doctor.mjs` 新增 `optional.mcp2cli` 選配狀態（未安裝僅回報，不計 warn／error）。
+  - 文件：`dev/specs/hail.architecture.md` §3.6 增列 mcp transport／入站邊界／跨機 peek／心跳規格；`dev/adapters-status.md` §2.5 mcp 列改為已實作；`dev/origin-journey.md` 增里程碑摘要。
+  - 測試：新增 `test/mcp2cli-transport.test.mjs`（4 tests：缺 mcp2cli 選配與 doctor、PoC-2 離線→重連補收不漏不重與游標回捲去重、`room_send`＋Loop Guard、`room_ack` 僅在 `fetched_by_agent` 後觸發）與 `test/remote-peek.test.mjs`（跨機 peek＋`HAIL_PEEK_DISABLE`＋委託／writer 邊界）；`test/transport-adapter.test.mjs` 更新 mcp 選配斷言。
+- 回合結果：product
+- 回合出口：continue
+- 證據：diff: repo=hail base=3929f90 head=91fd228 (src/adapters/transport/mcp.mjs, connect-server.mjs, machines.mjs, registry.mjs, ssh.mjs, src/remote/connect.mjs, src/router.mjs, src/doctor.mjs, bin/hail.mjs, test/mcp2cli-transport.test.mjs, test/remote-peek.test.mjs, test/transport-adapter.test.mjs, dev/specs/hail.architecture.md, dev/adapters-status.md, dev/origin-journey.md)
+- 證據：command: cd D:\GitDev\hail-wt-remote && node --test test/*.test.mjs → PASS (92/92, 0 fail, 0 skipped)
+- 證據：command: cd D:\GitDev\hail-wt-remote && node --test test/mcp2cli-transport.test.mjs test/remote-peek.test.mjs → PASS (5/5)
+- 證據：document: dev/specs/hail.architecture.md §3.6「Transport Adapter 抽象、重連與跨機 Loop Guard」
+- Spec：已同步（dev/specs/hail.architecture.md §3.6、dev/adapters-status.md §2.5、dev/origin-journey.md）
+- 續接：已交付、待整合：commit `91fd228` 在 `feat/remote`（已同步 master `3929f90`），待 hail-main 核配序列化合併時段後 `git merge --no-ff feat/remote`；finalize（status=done／歸檔／TRACK）尚未執行。
+- 下一步：發 status 向 hail-main 申請序列化 master 合併時段；合入後補整合證據並 finalize（status=done、歸檔至 dev/archive/stages/、TRACK-remote 更新、planning commit）。
+- 寫者：hail-remote（term_edbede70-1ce7-43dc-990a-82c1a2f84387）
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
