@@ -2,21 +2,33 @@
 import path from "node:path";
 import fs from "node:fs/promises";
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   addSessionTaintLabels,
+  cancelSchedule,
+  createSchedule,
   evaluateSessionLiveness,
   getRoomPolicy,
   getSession,
   isPidAlive,
   listRoomPolicies,
+  listSchedules,
   openReadOnlyStore,
   openStore,
   resolveHomeDir,
   setRoomPolicy,
 } from "../src/store.mjs";
+import {
+  ensureScheduleWorker,
+  parseDurationMs,
+  parseMacroSteps,
+  resolveHostBinding,
+  runScheduleWorker,
+  validateScheduleWorkspace,
+} from "../src/schedule.mjs";
 import { HailError, formatJsonError } from "../src/errors.mjs";
-import { normalizeDelegation } from "../src/policy.mjs";
+import { assertCanPeek, normalizeDelegation } from "../src/policy.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { resolveIdentity } from "../src/identity.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
@@ -33,7 +45,7 @@ import { startWebhookCallbackServer } from "../src/adapters/webhook/callback-ser
 import { isPeekDisabled, mergeHostHint } from "../src/adapters/harness/host-identity.mjs";
 import { createWorkspaceRegistry } from "../src/adapters/workspace/registry.mjs";
 import { formatPeekOutput, peekSession } from "../src/peek.mjs";
-import { addMachine, listMachines, removeMachine } from "../src/remote/machines.mjs";
+import { addMachine, getLocalMachineName, getMachine, listMachines, parseRemoteTarget, removeMachine } from "../src/remote/machines.mjs";
 import { runConnectServer, startRemoteRelay } from "../src/remote/connect.mjs";
 import { createTransportRegistry } from "../src/adapters/transport/registry.mjs";
 import {
@@ -80,6 +92,7 @@ Commands:
   read <id>                Fetch a specific message by message_id or unique prefix (--peek to inspect unread)
   msg <id>                 Inspect message or broadcast delivery receipt (strictly read-only)
   peek <target>            Read-only peer observation (transcript / --screen / activity; never wakes peer)
+                           <machine>/<agent> performs a remote { op: "peek" } over the configured transport
   drain                    Read unread messages (--mark-read to acknowledge)
   watch                    Wait for inbound messages (--once to exit on first batch)
   tail                     Inspect recent room messages
@@ -91,7 +104,7 @@ Commands:
   adapters                 List, install, or uninstall harness adapters (list | install <id> | uninstall <id>)
   workspaces               List, install, or uninstall workspace adapters (list | install <id> | uninstall <id>)
   machine                  Manage remote machines (add | ls | rm)
-                           add: --ssh <host> | --via <command> | --relay (peer dials in via connect --subscribe)
+                           add: --ssh <host> | --via <command> | --relay | --transport mcp --hub <hub>
   connect                  Start stdio NDJSON relay server or connect to peer
   transports               List transport adapters (list)
   webhook                  Manage HTTP Webhook Bot nodes (add | ls | rm | serve)
@@ -102,6 +115,8 @@ Commands:
                            --interval <500-5000 ms> (default 1000) --open
   room                     Manage room ACL / sensitivity policies (set | get | ls)
                            set: <room> [--restricted] [--label <tag>]
+  schedule                 Daemonless scoped callbacks & PTY macros (add | ls | rm)
+                           add: [<text>] --in <dur>|--every <dur> [--if-idle] [--steps <s1> ...] [--native]
 
 Global Options:
   --home <dir>             Override HAIL_HOME directory
@@ -134,6 +149,9 @@ Global Options:
   --ssh <host>             With machine add: ssh host running hail connect
   --via <command>          With machine add: command spawning remote hail connect (stdio NDJSON)
   --relay                  With machine add: peer connects in via hail connect --subscribe; queue locally
+  --transport <id>         With machine add: transport adapter id (via | ssh | mcp)
+  --hub <name>             With machine add --transport mcp: mcp2cli hub/server name
+  --mcp2cli <cmd>          With machine add --transport mcp: mcp2cli command override (default HAIL_MCP2CLI or mcp2cli)
   --url <endpoint>         With webhook add: external bot HTTP(S) endpoint URL
   --callback-url <url>     With webhook add: callback URL advertised to the bot
   --hmac-secret-env <ENV>  With webhook add: env var holding the HMAC-SHA256 secret (never inline)
@@ -144,6 +162,16 @@ Global Options:
   --timeout-ms <ms>        With webhook add: HTTP timeout (default 10000)
   --host <addr>            With webhook serve: bind address (default 127.0.0.1)
   --port <n>               With webhook serve: listen port (default 8787)
+  --if-idle                With send/schedule: defer until target is idle (and no user draft)
+  --in <duration>          With schedule add: one-shot delay (e.g. 10s, 15m, 1h30m)
+  --every <duration>       With schedule add: repeating interval (e.g. 5m, 1h)
+  --step, --steps <cmd>    With schedule add: repeatable PTY/native macro step (e.g. /new)
+  --macro <json|step>      With schedule add: JSON array of macro steps or step string
+  --mode <mode>            With schedule add: message | pty-macro | pi-native
+  --native                 With schedule add: force harness-native control relay (Pi ctx.newSession)
+  --ready-pattern <regex>  With schedule add: regex waited on via readScreen() between steps
+  --step-timeout-ms <ms>   With schedule add: readiness timeout per macro step (default 30000)
+  --no-worker              With schedule add: persist schedule without spawning background worker
   --dry-run                Preview install/uninstall changes without writing files
   --json                   Output JSON
   --skill                  Print agent SKILL manual and exit
@@ -215,6 +243,20 @@ async function main() {
       ask: { type: "string" },
       "max-hops": { type: "string" },
       "if-idle": { type: "boolean", default: false },
+      in: { type: "string" },
+      every: { type: "string" },
+      step: { type: "string", multiple: true },
+      steps: { type: "string", multiple: true },
+      macro: { type: "string", multiple: true },
+      mode: { type: "string" },
+      native: { type: "boolean", default: false },
+      "ready-pattern": { type: "string" },
+      "step-timeout-ms": { type: "string" },
+      "no-worker": { type: "boolean", default: false },
+      "host-pid": { type: "string" },
+      "host-birth-ms": { type: "string" },
+      "poll-ms": { type: "string" },
+      "host-check-ms": { type: "string" },
       "mark-read": { type: "boolean", default: false },
       "interactive-only": { type: "boolean", default: false },
       force: { type: "boolean", default: false },
@@ -227,6 +269,9 @@ async function main() {
       ssh: { type: "string" },
       via: { type: "string" },
       relay: { type: "boolean", default: false },
+      transport: { type: "string" },
+      hub: { type: "string" },
+      mcp2cli: { type: "string" },
       url: { type: "string" },
       "callback-url": { type: "string" },
       "hmac-secret-env": { type: "string" },
@@ -255,8 +300,8 @@ async function main() {
 
   const cmdAliases = { reg: "register", unreg: "unregister" };
   const cmd = cmdAliases[positionals[0]] || positionals[0];
-  if (values.file !== undefined && !["send", "ask", "reply"].includes(cmd)) {
-    throw new HailError("--file is only supported by send, ask, and reply.", { code: "invalid_args" });
+  if (values.file !== undefined && !["send", "ask", "reply", "schedule"].includes(cmd)) {
+    throw new HailError("--file is only supported by send, ask, reply, and schedule.", { code: "invalid_args" });
   }
   if (values["all-prefix"] && cmd !== "send") {
     throw new HailError("--all-prefix is only supported by send.", { code: "invalid_args" });
@@ -328,7 +373,7 @@ async function main() {
     if (sub === "list" || sub === "ls") {
       const list = workspaceRegistry.list();
       output(list, values.json, (rows) =>
-        rows.map((r) => `- ${r.id} (draft_wait=${r.supportsDraftWait})`).join("\n")
+        rows.map((r) => `- ${r.id} (draft_wait=${r.supportsDraftWait}, pty_macro=${r.supportsPtyMacro})`).join("\n")
       );
       return;
     }
@@ -354,11 +399,20 @@ async function main() {
         ssh: values.ssh,
         via: values.via,
         relay: values.relay,
+        transport: values.transport,
+        hub: values.hub,
+        mcp2cli: values.mcp2cli,
         explicitHome: values.home,
       });
       output(m, values.json, (x) =>
         `Added machine ${x.name} (${
-          x.relay ? "relay: peer connects with --subscribe" : x.via ? `via: ${x.via}` : `ssh: ${x.ssh}`
+          x.transport === "mcp"
+            ? `mcp: hub=${x.hub}`
+            : x.relay
+              ? "relay: peer connects with --subscribe"
+              : x.via
+                ? `via: ${x.via}`
+                : `ssh: ${x.ssh}`
         })`
       );
       return;
@@ -371,7 +425,15 @@ async function main() {
           : rows
               .map(
                 (m) =>
-                  `- ${m.name}: ${m.relay ? "relay (connect --subscribe)" : m.via ? `via=${m.via}` : `ssh=${m.ssh}`} [${m.status}]`
+                  `- ${m.name}: ${
+                    m.transport === "mcp"
+                      ? `mcp hub=${m.hub}`
+                      : m.relay
+                        ? "relay (connect --subscribe)"
+                        : m.via
+                          ? `via=${m.via}`
+                          : `ssh=${m.ssh}`
+                  } [${m.status}]`
               )
               .join("\n")
       );
@@ -586,6 +648,23 @@ async function main() {
   if (codexHook && !values.session && !process.env.HAIL_SESSION_ID && !hookSession &&
       !process.env.CODEX_THREAD_ID && !process.env.CODEX_SESSION_ID) return;
 
+  if (cmd === "schedule" && positionals[1] === "worker") {
+    const res = await runScheduleWorker({
+      homeDir: values.home,
+      hostPid: Number(values["host-pid"]) || 0,
+      hostBirthMs: Number(values["host-birth-ms"]) || 0,
+      once: Boolean(values.once),
+      pollMs: Number(values["poll-ms"]) || 1500,
+      hostCheckMs: Number(values["host-check-ms"]) || 10000,
+      registry,
+      workspaceRegistry,
+    });
+    output(res, values.json, (r) =>
+      `Schedule worker stopped (${r.stopped_reason}): executed=${r.executed} deferred=${r.deferred} failed=${r.failed} cancelled=${r.cancelled}`
+    );
+    return;
+  }
+
   const hostHintDir = path.join(resolveHomeDir(values.home), "hosts");
   const identity = resolveIdentity({
     explicitSession: values.session || hookSession,
@@ -597,7 +676,10 @@ async function main() {
     // bridge 會把真實 host pid 寫在 <home>/hosts/<session>.json（零延遲取代掃程表）
     hostHintDir,
     // 只有會寫入/更新 presence 的指令需要 host pid；send/ask/reply 只需身分名稱。
-    resolvePid: ["register", "status", "watch", "whoami"].includes(cmd) || hookEvent === "SessionStart",
+    resolvePid:
+      ["register", "status", "watch", "whoami"].includes(cmd) ||
+      (cmd === "schedule" && (positionals[1] || "ls") === "add") ||
+      hookEvent === "SessionStart",
     registry,
     workspaceRegistry,
   });
@@ -623,6 +705,9 @@ async function main() {
       for (const issue of r.storage.issues) lines.push(`  ! ${issue}`);
       lines.push(
         `hooks: claude=${r.hooks.claude.status} codex=${r.hooks.codex.status} agy=${r.hooks.antigravity.status} pi=${r.hooks.pi.exists ? (r.hooks.pi.version_drift ? `drift(${r.hooks.pi.bridge_version})` : `ok(${r.hooks.pi.bridge_version})`) : "missing"}`
+      );
+      lines.push(
+        `optional: mcp2cli=${r.optional?.mcp2cli?.available ? "available" : "missing"} (${r.optional?.mcp2cli?.command || "-"})`
       );
       for (const s of r.sessions) {
         const issueSuffix = s.issues.length ? ` (${s.issues.join("; ")})` : "";
@@ -729,28 +814,70 @@ async function main() {
     }
     let res;
     let callerSessionId = "";
-    const ro = openReadOnlyStore(values.home);
-    try {
-      if (!ro.exists || !ro.db) {
-        throw new HailError(`Target session not found: ${target}`, {
-          code: "target_not_found",
+    const remoteTarget = parseRemoteTarget(target);
+    const remoteMachine = remoteTarget ? getMachine(remoteTarget.machine, values.home) : null;
+    if (remoteTarget && remoteMachine) {
+      // 跨機唯讀觀測：先本地 assertCanPeek（writer／--no-peek 委託邊界），再經 transport 送 { op: "peek" }。
+      const ro = openReadOnlyStore(values.home);
+      try {
+        const callerSession =
+          ro.exists && ro.db && identity?.session_id ? getSession(ro.db, identity.session_id) : null;
+        assertCanPeek(callerSession);
+        callerSessionId = callerSession?.session_id || "";
+      } finally {
+        ro.close();
+      }
+      const transports = createTransportRegistry();
+      const rpcRes = await transports.send(
+        remoteMachine.name,
+        {
+          op: "peek",
+          from: identity?.name || "",
+          fromSession: identity?.session_id || "",
+          fromHarness: identity?.harness || "",
+          fromMachine: getLocalMachineName(),
+          extra: {
+            target: remoteTarget.target,
+            screen: Boolean(values.screen),
+            lines: Number(values.lines) || 40,
+            limit: Number(values.limit) || 8,
+            callerSession: identity?.session_id || null,
+            redact: isPeekDisabled(process.env),
+          },
+        },
+        { explicitHome: values.home, machine: remoteMachine }
+      );
+      if (!rpcRes.ok) {
+        throw new HailError(rpcRes.error || `Remote peek failed on ${remoteMachine.name}`, {
+          code: rpcRes.code || "remote_peek_failed",
           retryable: false,
         });
       }
-      const callerSession = identity?.session_id ? getSession(ro.db, identity.session_id) : null;
-      callerSessionId = callerSession?.session_id || "";
-      res = await peekSession(ro.db, target, {
-        screen: values.screen,
-        lines: Number(values.lines) || 40,
-        limit: Number(values.limit) || 8,
-        hostHintDir,
-        harnessRegistry: registry,
-        workspaceRegistry,
-        callerSession,
-        env: process.env,
-      });
-    } finally {
-      ro.close();
+      res = rpcRes.result;
+    } else {
+      const ro = openReadOnlyStore(values.home);
+      try {
+        if (!ro.exists || !ro.db) {
+          throw new HailError(`Target session not found: ${target}`, {
+            code: "target_not_found",
+            retryable: false,
+          });
+        }
+        const callerSession = identity?.session_id ? getSession(ro.db, identity.session_id) : null;
+        callerSessionId = callerSession?.session_id || "";
+        res = await peekSession(ro.db, target, {
+          screen: values.screen,
+          lines: Number(values.lines) || 40,
+          limit: Number(values.limit) || 8,
+          hostHintDir,
+          harnessRegistry: registry,
+          workspaceRegistry,
+          callerSession,
+          env: process.env,
+        });
+      } finally {
+        ro.close();
+      }
     }
     if (!res.peek_disabled && Array.isArray(res.target_sensitivity_labels) && res.target_sensitivity_labels.length > 0 && callerSessionId) {
       const wStore = openStore(values.home);
@@ -1022,6 +1149,124 @@ async function main() {
                 .join("\n")
         );
         break;
+      }
+      case "schedule": {
+        const sub = positionals[1] || "ls";
+        if (sub === "add") {
+          if (!values.in && !values.every) {
+            throw new HailError("Specify --in <duration> and/or --every <duration> for hail schedule add.", {
+              code: "invalid_args",
+              retryable: false,
+            });
+          }
+          const delayMs = values.in ? parseDurationMs(values.in) : null;
+          const intervalMs = values.every ? parseDurationMs(values.every) : null;
+          const rawSteps = [...(values.step || []), ...(values.steps || []), ...(values.macro || [])];
+          const requestedMode = String(values.mode || "").trim().toLowerCase();
+          const mode = requestedMode || (rawSteps.length > 0 ? (values.native ? "pi-native" : "pty-macro") : "message");
+
+          let payload;
+          if (mode === "message") {
+            if (rawSteps.length > 0) {
+              throw new HailError("--steps/--macro cannot be used with --mode message.", {
+                code: "invalid_args",
+                retryable: false,
+              });
+            }
+            const text = await readMessageBody(values.file, positionals.slice(2));
+            payload = {
+              to: values.to || identity.session_id,
+              text,
+              delivery_mode: values.delivery || "auto",
+            };
+          } else {
+            const parsedSteps = parseMacroSteps(rawSteps);
+            payload = {
+              steps: parsedSteps,
+              ready_pattern: values["ready-pattern"] || "",
+              step_timeout_ms: values["step-timeout-ms"] ? Number(values["step-timeout-ms"]) : 30000,
+            };
+          }
+
+          const existingSession = getSession(store.db, identity.session_id);
+          const effectiveSession = validateScheduleWorkspace({
+            mode,
+            identity,
+            session: existingSession,
+            workspaceRegistry,
+          });
+          const binding = resolveHostBinding({
+            identity,
+            session: existingSession,
+            explicitHostPid: values["host-pid"],
+            explicitHostBirthMs: values["host-birth-ms"],
+          });
+          const now = Date.now();
+          const nextRunAt = now + (delayMs ?? intervalMs);
+          const created = createSchedule(store.db, {
+            owner_session: identity.session_id,
+            owner_name: existingSession?.name || identity.name,
+            host_pid: binding.hostPid,
+            host_birth_ms: binding.hostBirthMs,
+            room: values.room || existingSession?.room || "global",
+            workspace_type: effectiveSession.workspace_type,
+            workspace_target: effectiveSession.workspace_target,
+            mode,
+            payload,
+            next_run_at: nextRunAt,
+            interval_ms: intervalMs,
+            if_idle: Boolean(values["if-idle"]),
+            created_at: now,
+          });
+
+          let worker = { spawned: false, skipped: true };
+          if (!values["no-worker"]) {
+            worker = ensureScheduleWorker({
+              homeDir: store.homeDir,
+              hostPid: binding.hostPid,
+              hostBirthMs: binding.hostBirthMs,
+              cliBinPath: fileURLToPath(import.meta.url),
+            });
+          }
+
+          output({ schedule: created, host_binding: binding, worker }, values.json, (res) => {
+            const s = res.schedule;
+            const rep = s.interval_ms ? ` every=${s.interval_ms}ms` : "";
+            const ws = s.workspace_type ? ` ws=${s.workspace_type}/${s.workspace_target}` : "";
+            return `Scheduled ${s.schedule_id} [${s.mode}] owner=${s.owner_name} host=${s.host_pid}:${s.host_birth_ms}${rep}${ws} next=${new Date(s.next_run_at).toISOString()}`;
+          });
+          break;
+        }
+        if (sub === "ls" || sub === "list") {
+          const rows = listSchedules(store.db, {
+            ownerSession: values.all ? undefined : values.session || undefined,
+            includeAll: Boolean(values.all),
+          });
+          output(rows, values.json, (list) =>
+            list.length === 0
+              ? "No schedules."
+              : list
+                  .map(
+                    (s) =>
+                      `- ${s.schedule_id} [${s.status}] mode=${s.mode} owner=${s.owner_name || s.owner_session} host=${s.host_pid} runs=${s.run_count}${s.interval_ms ? ` every=${s.interval_ms}ms` : ""} next=${new Date(s.next_run_at).toISOString()}`
+                  )
+                  .join("\n")
+          );
+          break;
+        }
+        if (sub === "rm" || sub === "remove" || sub === "cancel") {
+          const targetId = positionals[2];
+          if (!targetId) {
+            throw new HailError("Usage: hail schedule rm <schedule_id>", { code: "invalid_args", retryable: false });
+          }
+          const cancelled = cancelSchedule(store.db, targetId, { reason: "cancelled_by_cli" });
+          output(cancelled, values.json, (s) => `Cancelled ${s.schedule_id} [${s.status}]`);
+          break;
+        }
+        throw new HailError(`Unknown schedule subcommand: ${sub}. Expected add, ls, rm, or worker.`, {
+          code: "invalid_args",
+          retryable: false,
+        });
       }
       case "hook": {
         if (hookEvent === "SessionEnd") {

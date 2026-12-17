@@ -39,6 +39,7 @@ function buildRpcRequest(envelopeMeta = {}) {
   return {
     guard,
     request: {
+      ...(envelopeMeta.extra && typeof envelopeMeta.extra === "object" ? envelopeMeta.extra : {}),
       op,
       from: envelopeMeta.from,
       fromSession: envelopeMeta.fromSession,
@@ -182,6 +183,7 @@ export function createStdioTransport({ id, description, matches }) {
           status: res.status || "unreachable",
           error: res.error || "remote transport failed",
           transport: id,
+          code: res.code ?? null,
           loop_guard_capped: guard.loop_guard_capped,
         };
       }

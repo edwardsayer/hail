@@ -74,6 +74,7 @@ export function parseHerdrReadOutput(raw, maxLines = 40) {
 export const herdrWorkspaceAdapter = {
   id: "herdr",
   supportsDraftWait: true,
+  supportsPtyMacro: true,
   detect({ env = process.env }) {
     if (env.HC_TERMINAL_ID || env.HERDR_ENV) {
       return {
@@ -136,9 +137,43 @@ export const herdrWorkspaceAdapter = {
             return;
           }
           const parsed = parseHerdrReadOutput(stdout, lines);
-          resolve({ ok: true, source: "screen", lines: parsed.lines, truncated: parsed.truncated });
+          let meta = { connected: true, writable: true, user_draft_present: false, status: "" };
+          try {
+            const rawJson = JSON.parse(stdout);
+            if (rawJson && typeof rawJson === "object") {
+              const draft = rawJson.user_draft_present ?? rawJson.draft ?? rawJson.composer_text;
+              meta = {
+                connected: rawJson.connected !== false,
+                writable: rawJson.writable !== false,
+                user_draft_present: typeof draft === "string" ? draft.trim().length > 0 : Boolean(draft),
+                status: typeof rawJson.status === "string" ? rawJson.status : "",
+              };
+            }
+          } catch {
+            // plain text output
+          }
+          resolve({ ok: true, source: "screen", lines: parsed.lines, truncated: parsed.truncated, ...meta });
         }
       );
+    });
+  },
+  async sendPtyInput(session, text, { submit = true, exec = execFile, env = process.env } = {}) {
+    if (!session?.workspace_target) {
+      return { ok: false, reason: "herdr workspace_target missing" };
+    }
+    if (env !== process.env && exec === execFile) {
+      return { ok: false, reason: "synthetic env disabled hc spawn" };
+    }
+    const payload = submit ? String(text ?? "") : String(text ?? "");
+    const args = submit ? ["send", session.workspace_target, payload] : ["send", "--no-enter", session.workspace_target, payload];
+    return new Promise((resolve) => {
+      exec("hc", args, { windowsHide: true, timeout: 4000 }, (err, _stdout = "", stderr = "") => {
+        if (!err) {
+          resolve({ ok: true, detail: `herdr hc send (${session.workspace_target})` });
+        } else {
+          resolve({ ok: false, reason: String(stderr || err.message || "hc send failed").trim() });
+        }
+      });
     });
   },
 };

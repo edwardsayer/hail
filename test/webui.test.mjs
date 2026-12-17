@@ -341,15 +341,10 @@ test("schedules and relay snapshots are feature-detected and projected as metada
   seedHome(home);
   const store = openStore(home);
   try {
-    store.db.exec(`CREATE TABLE schedules (
-      schedule_id TEXT PRIMARY KEY, owner_session TEXT, mode TEXT, next_run_at INTEGER,
-      interval_ms INTEGER, if_idle INTEGER, status TEXT, last_error TEXT,
-      created_at INTEGER, payload_json TEXT
-    )`);
     store.db.prepare(`INSERT INTO schedules
-      (schedule_id, owner_session, mode, next_run_at, interval_ms, if_idle, status, last_error, created_at, payload_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run("sched-1", "ui-live-session", "message", 9000, null, 1, "active", "token=secret-schedule-error", 1000, "{\"secret\":\"schedule-payload-secret\"}");
+      (schedule_id, owner_session, owner_name, mode, next_run_at, interval_ms, if_idle, status, last_error, created_at, updated_at, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run("sched-1", "ui-live-session", "dashboard-peer", "message", 9000, null, 1, "active", "token=secret-schedule-error", 1000, 1000, "{\"secret\":\"schedule-payload-secret\"}");
   } finally {
     store.close();
   }

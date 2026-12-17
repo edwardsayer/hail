@@ -9,6 +9,7 @@ specs:
 history:
   - "2026-12-17: 依 track-plan 建立 remote 軌，承接跨網聯邦傳輸、雲端中繼郵局與 MCP Hub 路線"
   - "2026-12-17: remote.transport-abstraction 完成並歸檔（merge e3f4a6e）"
+  - "2026-12-17: remote.mcp2cli-transport 完成並歸檔（merge ef1c130）"
 ---
 # Track: remote — Hail 跨機傳輸抽象、跨網聯邦與雲端中繼郵局（MCP Hub）
 
@@ -27,8 +28,7 @@ history:
 <!-- 只列全部未歸檔及最近一次 finalize 歸檔批次；下一批歸檔替換上一批列，原件保留 archive。TRACK 不另加輪次記錄章節。 -->
 | stage | 說明 |
 |---|---|
-| `remote.transport-abstraction` | （2026-12-17 已完成並歸檔）`Transport Adapter` 介面抽離（`ssh`/`via` 重構）、斷線重連、遠端回條欄位與跨機 Loop Guard |
-| `remote.mcp2cli-transport` | `mcp2cli` Transport 整合（`events stream` / `events poll --cursor`、`room_ack`、遠端 `peek`） |
+| `remote.mcp2cli-transport` | （2026-12-17 已完成並歸檔）`mcp2cli` Transport 整合（`events poll --cursor` / `events stream`、`room_send`／`room_ack`、重連與游標續傳、入站 Pointer／DIFC taint、跨機 `peek`） |
 | `remote.cloud-relay-hub` | Always-on 雲端中繼郵局（MCP `2026-07-28` + `Events` SEP-3415 + `Tasks` + `cli2mcp`） |
 
 ## 限制

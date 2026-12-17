@@ -20,8 +20,8 @@ export const MAX_MESSAGE_LIMIT = 200;
 export const DEFAULT_MESSAGE_LIMIT = 50;
 export const DEFAULT_STREAM_MESSAGE_LIMIT = 50;
 export const DOCTOR_CACHE_MS = 5000;
-export const SCHEDULES_REASON = "schedules table not implemented (core.scheduled-callback-macro)";
-export const RELAYS_REASON = "relay cursor not implemented (remote.mcp2cli-transport)";
+export const SCHEDULES_REASON = "schedules table not present in this database";
+export const RELAYS_REASON = "no relay cursor files under ~/.hail/relays";
 
 export const DELIVERY_STATUSES = new Set([
   "sent",
@@ -336,7 +336,7 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvai
     available: false,
     status: "unavailable",
     cursor: null,
-    reason: RELAYS_REASON,
+    reason: "cloud relay hub service not implemented (remote.cloud-relay-hub)",
   };
   const cloudbots = CLOUDBOTS.map((cloudbot) => ({
     ...cloudbot,
@@ -431,9 +431,9 @@ function columnNames(db, table) {
 }
 
 function projectSchedule(row, db) {
-  const owner = row.owner_session
+  const owner = row.owner_name || (row.owner_session
     ? db.prepare("SELECT name FROM sessions WHERE session_id = ?").get(row.owner_session)?.name || row.owner_session
-    : null;
+    : null);
   return {
     schedule_id: redactText(row.schedule_id ?? ""),
     owner_session: row.owner_session ?? null,
@@ -453,7 +453,7 @@ function readSchedules(db, now) {
     return apiEnvelope({ available: false, reason: SCHEDULES_REASON, items: [] }, now);
   }
   const columns = columnNames(db, "schedules");
-  const allowed = ["schedule_id", "owner_session", "mode", "next_run_at", "interval_ms", "if_idle", "status", "last_error", "created_at"];
+  const allowed = ["schedule_id", "owner_session", "owner_name", "mode", "next_run_at", "interval_ms", "if_idle", "status", "last_error", "created_at"];
   const selected = allowed.filter((key) => columns.has(key));
   if (!selected.includes("schedule_id")) {
     return apiEnvelope({ available: false, reason: "schedules schema is incomplete", items: [] }, now);

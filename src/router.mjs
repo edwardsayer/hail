@@ -235,6 +235,8 @@ export async function dispatchMessage(
     fromFile = false,
     queuedAtRelay = null,
     relayedAt = null,
+    messageId = null,
+    createdAt = null,
   }
 ) {
   if (!to || !text) {
@@ -249,6 +251,26 @@ export async function dispatchMessage(
       code: "invalid_args",
       retryable: false,
     });
+  }
+
+  // 冪等去重（遠端中繼補收）：同一 message_id 已落盤就不重複寫入／喚醒。
+  if (messageId) {
+    const existing = getMessage(store.db, messageId);
+    if (existing) {
+      return {
+        ok: true,
+        duplicate: true,
+        message_id: existing.message_id,
+        ask_id: existing.ask_id ?? null,
+        to: existing.to_name,
+        delivery: "duplicate",
+        delivery_detail: "idempotent skip: message already stored",
+        hop_count: existing.hop_count,
+        max_hops: existing.max_hops,
+        expects_reply: Boolean(existing.expects_reply),
+        loop_guard_capped: false,
+      };
+    }
   }
 
   const existingSender = getSession(store.db, senderIdentity.session_id);
@@ -545,7 +567,7 @@ export async function dispatchMessage(
   }
 
   const effectiveRoom = roomRes.effectiveRoom;
-  const message_id = crypto.randomUUID();
+  const message_id = messageId || crypto.randomUUID();
   const finalAskId = askId || (effectiveExpectsReply ? `ask-${message_id.slice(0, 8)}` : null);
 
   let msg;
@@ -584,6 +606,7 @@ export async function dispatchMessage(
     envelope_mode: envelopeMode,
     queued_at_relay: queuedAtRelay,
     relayed_at: relayedAt,
+    ...(createdAt !== null && createdAt !== undefined ? { created_at: createdAt } : {}),
     });
     store.db.exec("COMMIT");
   } catch (error) {
@@ -602,6 +625,7 @@ export async function dispatchMessage(
     envelope_mode: msg.envelope_mode,
     delivery: deliveryResult.delivery,
     delivery_detail: deliveryResult.delivery_detail,
+    delivery_strategy: deliveryResult.delivery_strategy,
     accepted_at: deliveryResult.accepted_at ?? null,
     hop_count: hopCount,
     max_hops: effectiveMaxHops,
@@ -620,6 +644,116 @@ function filteredBroadcast() {
   return { ok: false, filtered: true, reason: "broadcast_ping_pong_blocked", delivery: "filtered" };
 }
 
+export function resolveDeliveryStrategy(targetSession, capabilities = [], { ifIdle = false } = {}) {
+  const status = String(targetSession?.status || "idle").toLowerCase();
+  const caps = new Set(Array.isArray(capabilities) ? capabilities : []);
+
+  if (status === "offline") {
+    return {
+      action: "queue",
+      strategy: "offline-queue",
+      allowWorkspaceFallback: false,
+      reason: "queued: target is offline",
+    };
+  }
+
+  if (status !== "idle") {
+    if (ifIdle) {
+      return {
+        action: "queue",
+        strategy: "defer-if-idle",
+        allowWorkspaceFallback: false,
+        reason: `deferred: target is ${status}`,
+      };
+    }
+    if (caps.has("http-webhook")) {
+      return {
+        action: "deliver",
+        strategy: "http-webhook",
+        allowWorkspaceFallback: false,
+        reason: "webhook push while busy",
+      };
+    }
+    if (caps.has("steer") && status !== "awaiting_human") {
+      return {
+        action: "deliver",
+        strategy: "steer",
+        allowWorkspaceFallback: false,
+        reason: "steer active turn",
+      };
+    }
+    if (caps.has("queue-while-busy")) {
+      return {
+        action: "deliver",
+        strategy: "queue-while-busy",
+        allowWorkspaceFallback: false,
+        reason: "transport queue while busy",
+      };
+    }
+    if (caps.has("hook-drain")) {
+      return {
+        action: "queue",
+        strategy: "hook-drain",
+        allowWorkspaceFallback: false,
+        reason: `queued while target is ${status} (awaiting hook-drain)`,
+      };
+    }
+    return {
+      action: "queue",
+      strategy: "watch-only",
+      allowWorkspaceFallback: false,
+      reason: `queued while target is ${status}`,
+    };
+  }
+
+  if (caps.has("http-webhook")) {
+    return {
+      action: "deliver",
+      strategy: "http-webhook",
+      allowWorkspaceFallback: false,
+      reason: "webhook push",
+    };
+  }
+  if (caps.has("agentapi-push")) {
+    return {
+      action: "deliver",
+      strategy: "agentapi-push",
+      allowWorkspaceFallback: true,
+      reason: "agentapi push",
+    };
+  }
+  if (caps.has("steer")) {
+    return {
+      action: "deliver",
+      strategy: "steer",
+      allowWorkspaceFallback: true,
+      reason: "steer idle turn",
+    };
+  }
+  if (caps.has("idle-wake")) {
+    return {
+      action: "deliver",
+      strategy: "idle-wake",
+      allowWorkspaceFallback: true,
+      reason: "harness idle wake",
+    };
+  }
+  if (caps.has("hook-drain")) {
+    return {
+      action: "deliver",
+      strategy: "hook-drain",
+      allowWorkspaceFallback: true,
+      reason: "hook-drain with workspace fallback",
+    };
+  }
+  return {
+    action: "deliver",
+    strategy: "watch-only",
+    allowWorkspaceFallback: true,
+    reason: "watch-only with workspace fallback",
+  };
+}
+
 function filteredPolicy(reason, detail = "", extra = {}) {
   return { ok: false, filtered: true, reason, detail, delivery: "filtered", ...extra };
 }
@@ -627,10 +761,18 @@ function filteredPolicy(reason, detail = "", extra = {}) {
 async function deliverStoredMessage(store, registry, msg, targetSession, { ifIdle = false } = {}) {
   let delivery = "queued";
   let deliveryDetail = "target offline or pull-only";
+  let deliveryStrategy = "target-missing";
   let acceptedAt = null;
   if (!targetSession) {
     updateDeliveryStatus(store.db, msg.message_id, "queued", { receiptDetail: deliveryDetail });
-    return { message_id: msg.message_id, to: msg.to_name, delivery, delivery_detail: deliveryDetail, accepted_at: null };
+    return {
+      message_id: msg.message_id,
+      to: msg.to_name,
+      delivery,
+      delivery_detail: deliveryDetail,
+      delivery_strategy: deliveryStrategy,
+      accepted_at: null,
+    };
   }
   const unread = countUnread(store.db, { sessionId: targetSession.session_id, name: targetSession.name });
   setSessionUnreadCount(store.db, targetSession.session_id, unread);
@@ -639,11 +781,10 @@ async function deliverStoredMessage(store, registry, msg, targetSession, { ifIdl
     await workspaceRegistry.setBadge(targetSession, unread, { status: targetSession.status });
   }
   const targetCapabilities = registry?.get?.(targetSession.harness)?.capabilities || targetSession.capabilities || [];
-  const canQueueWhileBusy = targetCapabilities.includes("queue-while-busy");
-  if (targetSession.status !== "idle" && (ifIdle || !canQueueWhileBusy)) {
-    deliveryDetail = ifIdle
-      ? "deferred: target is " + targetSession.status
-      : "queued while target is " + targetSession.status;
+  const strategyInfo = resolveDeliveryStrategy(targetSession, targetCapabilities, { ifIdle });
+  deliveryStrategy = strategyInfo.strategy;
+  if (strategyInfo.action === "queue") {
+    deliveryDetail = strategyInfo.reason;
     updateDeliveryStatus(store.db, msg.message_id, "queued", { receiptDetail: deliveryDetail });
   } else if (registry) {
     const mode = msg.envelope_mode || "inline";
@@ -654,7 +795,14 @@ async function deliverStoredMessage(store, registry, msg, targetSession, { ifIdl
     let res;
     try {
       res = await registry.deliver(targetSession, envelope, msg, deliverOpts);
-      if (!res.consumeInbox && res.status !== "woken" && res.status !== "accepted_by_transport" && workspaceRegistry && targetSession.workspace_type) {
+      if (
+        strategyInfo.allowWorkspaceFallback &&
+        !res.consumeInbox &&
+        res.status !== "woken" &&
+        res.status !== "accepted_by_transport" &&
+        workspaceRegistry &&
+        targetSession.workspace_type
+      ) {
         const wsRes = await workspaceRegistry.hostWake(targetSession, envelope, { ifIdle });
         if (wsRes.status === "woken") res = wsRes;
       }
@@ -711,7 +859,14 @@ async function deliverStoredMessage(store, registry, msg, targetSession, { ifIdl
       updateDeliveryStatus(store.db, msg.message_id, "queued", { receiptDetail: deliveryDetail });
     }
   }
-  return { message_id: msg.message_id, to: msg.to_name, delivery, delivery_detail: deliveryDetail, accepted_at: acceptedAt };
+  return {
+    message_id: msg.message_id,
+    to: msg.to_name,
+    delivery,
+    delivery_detail: deliveryDetail,
+    delivery_strategy: deliveryStrategy,
+    accepted_at: acceptedAt,
+  };
 }
 
 export async function readMessageById(
