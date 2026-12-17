@@ -135,7 +135,8 @@ export function nodeStatusLabel(node) {
     return node.status === "busy" ? "忙碌" : "在線";
   }
   if (node.kind === "machine") return "已配置";
-  if (node.kind === "hub" || node.kind === "cloudbot") return node.available ? "可用" : "未實作";
+  if (node.kind === "hub") return node.available ? "可用" : "未連線";
+  if (node.kind === "cloudbot") return node.available ? "可用" : "未實作";
   return "可用";
 }
 

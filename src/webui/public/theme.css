@@ -1406,8 +1406,8 @@ code,
 
 .timeline {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 0;
   padding: 4px 0 2px;
 }
 
@@ -1428,7 +1428,8 @@ code,
   background: var(--border);
 }
 
-.tl-step:last-child::before {
+.tl-step:last-child::before,
+.tl-step:nth-child(4n)::before {
   display: none;
 }
 
