@@ -7,7 +7,7 @@
 // 右區：Cloudbots（Webhook / OpenAI Dot (MCP Events) / Claude Duet (MCP Tasks) / Muse Bot）。
 
 import { useState, useMemo } from "preact/hooks";
-import { html, Chip, Dot, Icon, Banner, nodeToken } from "../ui.js";
+import { html, Chip, Dot, Icon, Banner, nodeToken, fmtDateTime } from "../ui.js";
 
 const L = {
   laneX: 22,
@@ -200,12 +200,19 @@ function HostHeader({ hl, selectedId, onSelect, onToggle, onHover }) {
   const allSessions = h.workspaces.flatMap((w) => w.sessions);
   const agentCount = allSessions.length;
   const offlineCount = allSessions.filter((s) => s.status === "offline").length;
-  const transport = h.transport_kind === "ssh" ? `ssh · ${h.ssh || "ssh"}` : h.transport_kind;
+  const transport =
+    h.transport_kind === "ssh"
+      ? `ssh · ${h.ssh || "ssh"}`
+      : h.transport_kind === "mcp"
+        ? `mcp · ${h.hub || "hub"}`
+        : h.transport_kind;
   const gwText = h.gateway.present
     ? h.gateway.status === "ok"
       ? `gateway ok · cursor ${h.gateway.cursor || "—"}`
       : `gateway ${h.gateway.status}${h.gateway.queued_at_relay ? ` · queued_at_relay ×${h.gateway.queued_at_relay}` : ""}`
-    : "gateway 未配置（選配）";
+    : h.relay
+      ? `relay cursor ${h.relay.last_cursor || "—"}`
+      : "gateway 未配置（選配）";
   const summary = `${transport} · ${agentCount} agents${offlineCount ? `（${offlineCount} 離線）` : ""} · ${gwText}`;
   const selected = selectedId === h.id;
   const activate = () => {
@@ -338,8 +345,8 @@ function HostCard({ hl, selectedId, onSelect, onToggle, onHover }) {
 
 function HubBox({ hub, pos, selected, onSelect, onHover }) {
   const token = hub.available ? "ok" : "offline";
-  const line2 = hub.available ? `cursor ${hub.cursor || "—"} · ok` : "unavailable · 未實作";
-  const line3 = hub.available ? "多主機共用 · relay" : "relay transport 未實作";
+  const line2 = hub.available ? `cursor ${hub.cursor || "—"} · ok` : "unavailable";
+  const line3 = hub.available ? "多主機共用 · relay" : "尚未觀測 relay cursor";
   return html`<g
     class=${`tnode hub-node${selected ? " is-selected" : ""}`}
     transform=${`translate(${pos.x} ${pos.y})`}
@@ -393,7 +400,7 @@ function CloudbotBox({ box, selected, onSelect, onHover }) {
     <rect class=${`node-bg nb-${token}`} width=${box.w} height=${box.h} rx="9" />
     <circle class=${`node-dot-${token}`} cx="14" cy="16" r="3.5" />
     <text class="cb-label" x="24" y="19">${cut(cb.label, 25)}</text>
-    <text class="cb-sub" x="24" y="35">${cb.protocol} · ${cb.available ? "可用" : "未實作"}</text>
+    <text class="cb-sub" x="24" y="35">${cb.protocol} · ${cb.available ? `${cb.configured_count ?? 0} 節點` : "未實作"}</text>
   </g>`;
 }
 
@@ -517,6 +524,9 @@ function DrawerBody({ sel }) {
         <${Row} k="role">${h.role}${h.role === "local" ? "（本機）" : "（遠端 Client）"}</${Row}>
         <${Row} k="status">${h.status}</${Row}>
         <${Row} k="transport_kind"><span class="tag tag-mono">${h.transport_kind}</span></${Row}>
+        ${h.hub ? html`<${Row} k="hub"><span class="mono">${h.hub}</span></${Row}>` : null}
+        ${h.reachable !== undefined ? html`<${Row} k="reachable">${h.reachable === null ? "未知（未探測）" : h.reachable ? "true" : "false"}</${Row}>` : null}
+        ${h.relay ? html`<${Row} k="relay"><span class="mono">cursor ${h.relay.last_cursor || "—"} · pending_ack ${h.relay.pending_ack_count} · age ${h.relay.age_ms == null ? "—" : `${Math.round(h.relay.age_ms / 1000)}s`}</span></${Row}>` : null}
         ${h.ssh ? html`<${Row} k="ssh"><span class="mono">${h.ssh}</span></${Row}>` : null}
         ${
           h.transport_kind === "via"
@@ -567,17 +577,22 @@ function DrawerBody({ sel }) {
     case "hub":
       return html`<dl class="kv">
         <${Row} k="available">${sel.node.available ? "true" : "false"}</${Row}>
+        <${Row} k="status">${sel.node.status}</${Row}>
         <${Row} k="cursor"><span class="mono">${sel.node.cursor || "—"}</span></${Row}>
+        <${Row} k="updated_at"><span class="mono">${sel.node.updated_at ? fmtDateTime(sel.node.updated_at) : "—"}</span></${Row}>
         <${Row} k="reason"><span class="mono">${sel.node.reason || "—"}</span></${Row}>
       </dl>
       <div class="callout" style=${{ marginTop: "10px" }}>
-        目標態：多台 Client 主機透過各自的 Local Gateway 匯聚到同一個 Cloud Relay Hub（cursor 同步）；離線主機的訊息以
-        <code>queued_at_relay</code> 暫存於 Hub。MVP 階段回 <code>available:false</code>。
+        Hub 狀態由本機 <code>~/.hail/relays/*.json</code> 游標狀態檔推導（feature-detect，不主動探測、不建立檔案）；離線或無狀態時以
+        <code>unavailable</code> 虛線呈現。
       </div>`;
     case "cloudbot":
       return html`<dl class="kv">
         <${Row} k="protocol"><span class="tag tag-mono">${sel.node.protocol}</span></${Row}>
         <${Row} k="available">${sel.node.available ? "true" : "false"}</${Row}>
+        ${sel.node.configured_count != null ? html`<${Row} k="configured_count"><span class="mono">${sel.node.configured_count}</span></${Row}>` : null}
+        <${Row} k="aliases"><span class="mono">${sel.node.aliases?.length ? sel.node.aliases.join(", ") : "—"}</span></${Row}>
+        <${Row} k="rate_limit"><span class="mono">${sel.node.rate_limit ?? "—"}</span></${Row}>
         <${Row} k="reason"><span class="mono">${sel.node.reason || "—"}</span></${Row}>
       </dl>`;
     default:
@@ -653,8 +668,10 @@ function TopologyTable({ topology, selectedId, onSelect }) {
     kind: "hub",
     label: topology.hub.label,
     token: topology.hub.available ? "ok" : "offline",
-    statusLabel: topology.hub.available ? "可用" : "未實作",
-    detail: topology.hub.available ? `cursor ${topology.hub.cursor || "—"}` : topology.hub.reason,
+    statusLabel: topology.hub.available ? "可用" : "未連線",
+    detail: topology.hub.available
+      ? `cursor ${topology.hub.cursor || "—"}${topology.hub.age_ms != null ? ` · age ${Math.round(topology.hub.age_ms / 1000)}s` : ""}`
+      : topology.hub.reason,
   });
   for (const cb of topology.cloudbots) {
     rows.push({
@@ -663,7 +680,7 @@ function TopologyTable({ topology, selectedId, onSelect }) {
       label: cb.label,
       token: cb.available ? "ok" : "offline",
       statusLabel: cb.available ? "可用" : "未實作",
-      detail: `${cb.protocol} · ${cb.available ? "已連線" : cb.reason || "未實作"}`,
+      detail: `${cb.protocol} · ${cb.available ? `${cb.configured_count ?? 0} 節點` : cb.reason || "未實作"}`,
     });
   }
   return html`<table class="table">
@@ -833,7 +850,7 @@ export function TopologyView({ data }) {
                     <text class="topo-col-head" x=${L.hostX} y="18">CLIENT HOSTS · 本機與遠端主機</text>
                     <text class="topo-col-count" x=${L.hostX} y="32">${filtered.hosts.length} hosts · ${allSessions.length} agents</text>
                     <text class="topo-col-head" x=${L.hubX} y="18">CLOUD HUB</text>
-                    <text class="topo-col-count" x=${L.hubX} y="32">${topology.hub.available ? "cursor 同步中" : "MVP 未實作"}</text>
+                    <text class="topo-col-count" x=${L.hubX} y="32">${topology.hub.available ? `cursor ${topology.hub.cursor || "—"}` : "hub 未連線"}</text>
                     <text class="topo-col-head" x=${L.cbX} y="18">CLOUDBOTS</text>
                     <text class="topo-col-count" x=${L.cbX} y="32">${topology.cloudbots.length} 個節點</text>
 

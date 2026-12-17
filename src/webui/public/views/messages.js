@@ -28,7 +28,7 @@ const STATUS_ORDER = [
 const CURRENT_STAGE = {
   sent: "sent",
   queued: "queued",
-  queued_at_relay: "queued",
+  queued_at_relay: "queued_at_relay",
   woken: "accepted",
   dispatching: "accepted",
   accepted_by_transport: "accepted",
@@ -134,11 +134,15 @@ function ThreadRow({ t, selected, now, onSelect }) {
 }
 
 function buildTimeline(m) {
+  const relayed = m.relayed_at != null;
   return [
     { key: "sent", name: "sent", label: "已寫入", at: m.created_at, reached: m.created_at != null },
-    { key: "queued", name: "queued", label: "排隊／中繼暫存", at: m.queued_at_relay ?? null, reached: m.delivery_status === "queued" || m.delivery_status === "queued_at_relay" || m.queued_at_relay != null },
+    { key: "queued", name: "queued", label: "排隊", at: null, reached: m.delivery_status === "queued" || m.delivery_status === "queued_at_relay" },
+    { key: "queued_at_relay", name: "queued_at_relay", label: "中繼暫存", at: m.queued_at_relay ?? null, reached: m.queued_at_relay != null },
+    { key: "relayed_at", name: "relayed_at", label: "已中繼", at: m.relayed_at ?? null, reached: relayed },
     { key: "accepted", name: "accepted_by_transport", label: "已受理", at: m.accepted_at, reached: m.accepted_at != null },
     { key: "fetched", name: "fetched_by_agent", label: "已取用", at: m.fetched_at, reached: m.fetched_at != null },
+    { key: "room_ack", name: "room_ack", label: "room_ack（推導）", at: null, reached: m.room_ack_reached === true },
     { key: "replied", name: "replied", label: "已回覆", at: m.replied_at, reached: m.replied_at != null },
   ];
 }
@@ -258,7 +262,7 @@ function MessageDetail({ m, now }) {
             : m.text_excerpt ?? "—"}
         </div>`}
 
-    <div class="section-label">五階回條時間軸</div>
+    <div class="section-label">回條時間軸（跨網八階）</div>
     <${Timeline} m=${m} />
 
     <div class="section-label">Hop 預算（Loop Guard）</div>
@@ -283,6 +287,7 @@ function MessageDetail({ m, now }) {
       <${MetaItem} k="read_at"><span class="mono">${fmtTime(m.read_at)}</span></${MetaItem}>
       <${MetaItem} k="queued_at_relay"><span class="mono">${fmtTime(m.queued_at_relay)}</span></${MetaItem}>
       <${MetaItem} k="relayed_at"><span class="mono">${fmtTime(m.relayed_at)}</span></${MetaItem}>
+      <${MetaItem} k="room_ack_reached"><span class="mono">${m.room_ack_reached ? "true" : "false"}</span></${MetaItem}>
       <${MetaItem} k="attachment_count"><span class="mono">${m.attachment_count}</span></${MetaItem}>
       <${MetaItem} k="receipt_detail"><span class="mono">${m.receipt_detail || "—"}</span></${MetaItem}>
     </div>

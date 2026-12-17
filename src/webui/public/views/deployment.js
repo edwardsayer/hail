@@ -257,7 +257,7 @@ function WakeMatrixCard({ matrix }) {
 }
 
 function SourcesCard({ schedules, relays }) {
-  return html`<${Card} title="延伸來源（誠實降級）" sub="尚未實作的 Wave 2／Wave 4 來源：available:false + reason，不回 4xx">
+  return html`<${Card} title="延伸來源（誠實降級）" sub="feature-detect 來源：available:false + reason，不回 4xx（未連線或未實作）">
     <table class="table">
       <thead>
         <tr>
@@ -281,7 +281,7 @@ function SourcesCard({ schedules, relays }) {
           <td>
             ${relays.available
               ? html`<${Chip} token="ok">可用</${Chip}>`
-              : html`<${Chip} token="offline">未實作</${Chip}>`}
+              : html`<${Chip} token="offline">未連線</${Chip}>`}
           </td>
           <td class="mono small">${relays.reason || "—"}</td>
         </tr>

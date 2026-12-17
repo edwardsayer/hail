@@ -290,6 +290,9 @@ test("hail ui API keeps an uninitialized HAIL_HOME empty and exposes all routes 
     assert.equal(topology.hosts.length, 1);
     assert.equal(topology.hosts[0].host_id, "this-host");
     assert.equal(topology.hub.available, false);
+    assert.equal(topology.sources.cloudbots, "unavailable");
+    assert.ok(topology.cloudbots.every((bot) => bot.available === false));
+    assert.ok(topology.edges.filter((edge) => edge.kind === "serves").every((edge) => edge.status === "unavailable"));
     assert.equal(fs.existsSync(home), false);
     assert.equal(fs.existsSync(path.join(home, "hail.db")), false);
   });
@@ -332,12 +335,18 @@ test("hail ui redacts secrets, withholds restricted and labeled bodies, and neve
     const detail = await (await fetch(new URL("/api/v1/messages/ui-msg-public-0001?include=body", url))).json();
     assert.equal(detail.kind, "message");
     assert.match(detail.receipt.text, /\[REDACTED\]/);
-    assert.equal(detail.timeline.length, 5);
+    assert.equal(detail.timeline.length, 8);
+    assert.deepEqual(
+      detail.timeline.map((stage) => stage.stage),
+      ["sent", "queued", "queued_at_relay", "relayed_at", "accepted_by_transport", "fetched_by_agent", "room_ack", "replied"]
+    );
+    assert.equal(typeof detail.receipt.room_ack_reached, "boolean");
     const labeledDetail = await (await fetch(new URL("/api/v1/messages/ui-msg-labeled-0003?include=body", url))).json();
     assert.equal(labeledDetail.receipt.text_withheld, true);
     assert.equal("text" in labeledDetail.receipt, false);
-    assert.equal(labeledDetail.timeline[1].at, 1301);
-    assert.equal(labeledDetail.timeline[1].reached, true);
+    assert.equal(labeledDetail.timeline[2].stage, "queued_at_relay");
+    assert.equal(labeledDetail.timeline[2].at, 1301);
+    assert.equal(labeledDetail.timeline[2].reached, true);
     const broadcastDetail = await (await fetch(new URL("/api/v1/messages/ui-bcast-0001", url))).json();
     assert.equal(broadcastDetail.kind, "broadcast");
     assert.equal(broadcastDetail.total, 2);
@@ -363,7 +372,14 @@ test("hail ui redacts secrets, withholds restricted and labeled bodies, and neve
     assert.equal(topology.hosts[0].gateway.csrf_token, undefined);
     assert.equal(topology.hub.available, false);
     assert.equal(topology.cloudbots.length, 4);
+    const webhookBot = topology.cloudbots.find((bot) => bot.id === "cloudbot:webhook");
+    assert.equal(webhookBot.available, false);
+    assert.equal(webhookBot.configured_count, 0);
+    assert.deepEqual(webhookBot.aliases, []);
+    assert.match(webhookBot.reason, /no webhook nodes configured/);
     assert.ok(topology.cloudbots.every((bot) => bot.available === false));
+    assert.ok(topology.cloudbots.filter((bot) => bot.id !== "cloudbot:webhook").every((bot) => bot.reason.includes("not implemented")));
+    assert.equal(topology.sources.cloudbots, "unavailable");
     const edgeIds = new Set([
       ...topology.hosts.map((h) => h.id),
       topology.hub.id,
@@ -440,7 +456,14 @@ test("schedules and relay snapshots are feature-detected and projected as metada
 
     const relays = await (await fetch(new URL("/api/v1/relays", url))).json();
     assert.equal(relays.available, true);
-    assert.deepEqual(relays.relays, [{ hub: "cloud-hub", last_cursor: "cursor-9", updated_at: 2000 }]);
+    assert.equal(relays.relays.length, 1);
+    assert.equal(relays.relays[0].hub, "cloud-hub");
+    assert.equal(relays.relays[0].machine, null);
+    assert.equal(relays.relays[0].last_cursor, "cursor-9");
+    assert.equal(relays.relays[0].updated_at, 2000);
+    assert.equal(relays.relays[0].pending_ack_count, 0);
+    assert.equal(typeof relays.relays[0].age_ms, "number");
+    assert.equal("pending_acks" in relays.relays[0], false);
 
     const topology = await (await fetch(new URL("/api/v1/topology", url))).json();
     assert.equal(topology.sources.relays, "ok");
@@ -627,6 +650,168 @@ test("hail ui SSE pushes a messages delta when another process inserts a message
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test("hail ui federated topology reports relay cursors, hub state, cloudbots and relay timeline stages", async () => {
+  const home = tempDir();
+  seedHome(home);
+  const relayTs = Date.now() - 40000;
+  fs.mkdirSync(path.join(home, "relays"), { recursive: true });
+  fs.writeFileSync(path.join(home, "relays", "cloud-hub.json"), JSON.stringify({
+    hub: "cloud-hub",
+    machine: "edge-mcp",
+    last_cursor: "c-1042",
+    pending_acks: ["m-pending", "token=relay-secret-xyz"],
+    updated_at: relayTs,
+    secret: "relay-file-secret",
+  }));
+  fs.writeFileSync(path.join(home, "gateway.json"), JSON.stringify({
+    hosts: {
+      "this-host": { status: "ok", cursor: "c-1042", queued_at_relay: 1 },
+      "office-mac": { status: "offline", queued_at_relay: 2 },
+      "edge-mcp": { status: "ok", cursor: "c-1042" },
+    },
+    csrf_token: "gateway-secret-csrf",
+  }));
+  fs.writeFileSync(path.join(home, "machines.json"), JSON.stringify({
+    "office-mac": {
+      name: "office-mac",
+      ssh: "office-mac.local",
+      relay: false,
+      transport: "ssh",
+      remoteCmd: "hail connect",
+    },
+    "edge-mcp": {
+      name: "edge-mcp",
+      ssh: null,
+      via: null,
+      relay: false,
+      transport: "mcp",
+      hub: "cloud-hub",
+      mcp2cli: "mcp2cli --url https://hub.example/mcp?token=sk-mcp-secret-abcdefghijklmnopqrstuvwxyz",
+      remoteCmd: "hail connect",
+    },
+  }));
+  fs.writeFileSync(path.join(home, "webhooks.json"), JSON.stringify({
+    "ops-bot": {
+      alias: "ops-bot",
+      endpoint_url: "https://bot.example/hail?token=sk-webhook-secret-abcdefghijklmnopqrstuvwxyz",
+      room: "global",
+      expects_reply: true,
+      auth: { type: "hmac", secret_env: "HAIL_WEBHOOK_OPS_SECRET" },
+      updated_at: 1000,
+    },
+    "deploy-bot": {
+      alias: "deploy-bot",
+      endpoint_url: "https://bot.example/deploy",
+      room: "global",
+      expects_reply: false,
+      auth: { type: "none" },
+      updated_at: 1000,
+    },
+  }));
+  const store = openStore(home);
+  try {
+    insertMessage(store.db, {
+      message_id: "ui-relay-acked-0001",
+      from_session: "ui-live-session",
+      from_name: "dashboard-peer",
+      to_session: "ui-live-session",
+      to_name: "dashboard-peer",
+      room: "global",
+      text: "relayed and acked",
+      delivery_status: "fetched_by_agent",
+      created_at: 4000,
+      queued_at_relay: 4100,
+      relayed_at: 4200,
+      accepted_at: 4300,
+      fetched_at: 4400,
+    });
+    insertMessage(store.db, {
+      message_id: "m-pending",
+      from_session: "ui-live-session",
+      from_name: "dashboard-peer",
+      to_session: "ui-live-session",
+      to_name: "dashboard-peer",
+      room: "global",
+      text: "relayed but not acked",
+      delivery_status: "fetched_by_agent",
+      created_at: 4500,
+      queued_at_relay: 4600,
+      relayed_at: 4700,
+      accepted_at: 4800,
+      fetched_at: 4900,
+    });
+  } finally {
+    store.close();
+  }
+
+  await withServer(home, async ({ url }) => {
+    const topology = await (await fetch(new URL("/api/v1/topology", url))).json();
+    assert.equal(topology.hub.available, true);
+    assert.equal(topology.hub.status, "ok");
+    assert.equal(topology.hub.cursor, "c-1042");
+    assert.equal(topology.hub.reason, null);
+    assert.equal(typeof topology.hub.age_ms, "number");
+    const edge = topology.hosts.find((h) => h.host_id === "edge-mcp");
+    assert.equal(edge.transport_kind, "mcp");
+    assert.equal(edge.hub, "cloud-hub");
+    assert.equal(edge.status, "online");
+    assert.equal(edge.relay.hub, "cloud-hub");
+    assert.equal(edge.relay.last_cursor, "c-1042");
+    assert.equal(edge.relay.pending_ack_count, 2);
+    const office = topology.hosts.find((h) => h.host_id === "office-mac");
+    assert.equal(office.status, "offline");
+    assert.equal(office.reachable, false);
+    const activeEdge = topology.edges.find((e) => e.kind === "relay" && e.from === "host:edge-mcp");
+    assert.equal(activeEdge.status, "active");
+    assert.equal(activeEdge.cursor, "c-1042");
+    const offlineEdge = topology.edges.find((e) => e.kind === "relay" && e.from === "host:office-mac");
+    assert.equal(offlineEdge.status, "offline");
+    assert.equal(offlineEdge.label, "queued_at_relay ×2");
+    const directOffline = topology.edges.find((e) => e.kind === "direct" && e.to === "host:office-mac");
+    assert.equal(directOffline.status, "offline");
+    const webhook = topology.cloudbots.find((bot) => bot.id === "cloudbot:webhook");
+    assert.equal(webhook.available, true);
+    assert.equal(webhook.configured_count, 2);
+    assert.deepEqual(webhook.aliases, ["deploy-bot", "ops-bot"]);
+    assert.equal(topology.sources.cloudbots, "ok");
+    assert.equal(topology.sources.relays, "ok");
+    const relay = (await (await fetch(new URL("/api/v1/relays", url))).json()).relays[0];
+    assert.equal(relay.machine, "edge-mcp");
+    assert.equal(relay.pending_ack_count, 2);
+    assert.equal("pending_acks" in relay, false);
+
+    const acked = await (await fetch(new URL("/api/v1/messages/ui-relay-acked-0001", url))).json();
+    assert.equal(acked.receipt.room_ack_reached, true);
+    assert.equal(acked.timeline.length, 8);
+    assert.equal(acked.timeline[3].stage, "relayed_at");
+    assert.equal(acked.timeline[3].at, 4200);
+    assert.equal(acked.timeline[3].reached, true);
+    assert.equal(acked.timeline[6].stage, "room_ack");
+    assert.equal(acked.timeline[6].reached, true);
+    const pending = await (await fetch(new URL("/api/v1/messages/m-pending", url))).json();
+    assert.equal(pending.receipt.room_ack_reached, false);
+    assert.equal(pending.timeline[6].reached, false);
+
+    const listed = await (await fetch(new URL("/api/v1/messages?limit=50", url))).json();
+    const listedAcked = listed.items.find((item) => item.message_id === "ui-relay-acked-0001");
+    assert.equal(listedAcked.room_ack_reached, true);
+
+    const output = JSON.stringify({ topology, relay, acked, pending, listed });
+    for (const secret of [
+      "m-pending-token",
+      "token=relay-secret-xyz",
+      "relay-file-secret",
+      "sk-mcp-secret",
+      "sk-webhook-secret",
+      "gateway-secret-csrf",
+      "HAIL_WEBHOOK_OPS_SECRET",
+    ]) {
+      assert.equal(output.includes(secret), false, `leaked ${secret}`);
+    }
+  });
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
 test("hail ui SSE emits ping and topology.sources reports machines truthfully", async () => {
   const home = tempDir();
   await withServer(home, async ({ url }) => {
@@ -648,5 +833,37 @@ test("hail ui SSE emits ping and topology.sources reports machines truthfully", 
     const topology = await (await fetch(new URL("/api/v1/topology", url))).json();
     assert.equal(topology.sources.machines, "empty");
   }, { pingIntervalMs: 120 });
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test("hail ui SSE does not resend topology every tick when relay state has an age_ms field", async () => {
+  const home = tempDir();
+  seedHome(home);
+  fs.mkdirSync(path.join(home, "relays"), { recursive: true });
+  fs.writeFileSync(path.join(home, "relays", "cloud-hub.json"), JSON.stringify({
+    hub: "cloud-hub",
+    machine: "edge-mcp",
+    last_cursor: "c-2000",
+    pending_acks: [],
+    updated_at: Date.now() - 5000,
+  }));
+  await withServer(home, async ({ url }) => {
+    const controller = new AbortController();
+    const response = await fetch(new URL("/api/v1/stream", url), { signal: controller.signal });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline) {
+      const item = await reader.read();
+      if (item.done) break;
+      text += decoder.decode(item.value, { stream: true });
+    }
+    const topologyEvents = text.split("event: topology").length - 1;
+    assert.equal(topologyEvents, 1, "topology should only be pushed in the initial snapshot");
+    assert.ok(text.includes("event: ping"));
+    controller.abort();
+    await reader.cancel().catch(() => {});
+  }, { intervalMs: 500, pingIntervalMs: 300 });
   fs.rmSync(home, { recursive: true, force: true });
 });

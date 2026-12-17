@@ -9,6 +9,7 @@ import { inspectReceipt } from "../router.mjs";
 import { createHarnessRegistry } from "../adapters/harness/registry.mjs";
 import { createWorkspaceRegistry } from "../adapters/workspace/registry.mjs";
 import { getMachinesPath, listMachines } from "../remote/machines.mjs";
+import { listWebhooks } from "../adapters/webhook/config.mjs";
 
 export const API_VERSION = 1;
 export const DEFAULT_PORT = 4245;
@@ -37,10 +38,10 @@ export const DELIVERY_STATUSES = new Set([
 
 const WORKSPACE_IDS = ["herdr", "orca", "acp-host", "osc"];
 const CLOUDBOTS = [
-  { id: "cloudbot:webhook", label: "Webhook", protocol: "HTTP Webhook" },
-  { id: "cloudbot:dot", label: "OpenAI Dot (MCP Events)", protocol: "MCP Events" },
-  { id: "cloudbot:duet", label: "Claude Duet (MCP Tasks)", protocol: "MCP Tasks" },
-  { id: "cloudbot:muse", label: "Muse Bot", protocol: "polling" },
+  { id: "cloudbot:webhook", label: "Webhook", protocol: "HTTP Webhook", stage: "cloudbots.webhook-adapter" },
+  { id: "cloudbot:dot", label: "OpenAI Dot (MCP Events)", protocol: "MCP Events", stage: "cloudbots.openai-dot-mcp-events" },
+  { id: "cloudbot:duet", label: "Claude Duet (MCP Tasks)", protocol: "MCP Tasks", stage: "cloudbots.claude-duet-mcp-tasks" },
+  { id: "cloudbot:muse", label: "Muse Bot", protocol: "polling", stage: "cloudbots.muse-bot-bridge" },
 ];
 const DANGEROUS_KEYS = new Set([
   "csrf_token",
@@ -115,7 +116,7 @@ function roomCanShowBody(db, message) {
   return true;
 }
 
-function mapReceipt(receipt, row, db, includeBody = false) {
+function mapReceipt(receipt, row, db, includeBody = false, relayData = null) {
   const m = row ? { ...row, ...receipt } : receipt;
   const sensitivityLabels = Array.isArray(m.sensitivity_labels)
     ? m.sensitivity_labels
@@ -154,19 +155,35 @@ function mapReceipt(receipt, row, db, includeBody = false) {
     attachment_count: attachmentCount,
     text_withheld: !canShowBody,
     text_excerpt: canShowBody ? textExcerpt(m.text) : null,
+    room_ack_reached: deriveRoomAck(m.message_id, m.relayed_at, m.fetched_at, relayData),
   };
   if (includeBody && canShowBody) result.text = redactText(m.text);
   return result;
 }
 
-function timelineFor(message) {
+// 本機 DB 沒有 room_ack 時戳；只能由 relay 狀態檔的 pending_acks 反推：
+// relayed 且已 fetched、且 id 不在任何 pending_acks 中（且 relay 狀態可讀）→ 視為已 ack。
+function deriveRoomAck(messageId, relayedAt, fetchedAt, relayData) {
+  if (!messageId) return false;
+  if (relayedAt === null || relayedAt === undefined) return false;
+  if (fetchedAt === null || fetchedAt === undefined) return false;
+  if (!relayData?.available || !relayData.pendingAckIds) return false;
+  return !relayData.pendingAckIds.has(messageId);
+}
+
+function timelineFor(message, relayData = null) {
   const status = message.delivery_status;
+  const roomAckReached = message.room_ack_reached === true ||
+    deriveRoomAck(message.message_id, message.relayed_at, message.fetched_at, relayData);
   return [
-    { stage: "sent", at: message.created_at, reached: message.created_at !== null },
-    { stage: "queued", at: status === "queued_at_relay" ? (message.queued_at_relay ?? null) : null, reached: status === "queued" || status === "queued_at_relay" },
-    { stage: "accepted_by_transport", at: message.accepted_at, reached: message.accepted_at !== null },
-    { stage: "fetched_by_agent", at: message.fetched_at, reached: message.fetched_at !== null },
-    { stage: "replied", at: message.replied_at, reached: message.replied_at !== null },
+    { stage: "sent", at: message.created_at ?? null, reached: message.created_at != null },
+    { stage: "queued", at: null, reached: status === "queued" || status === "queued_at_relay" },
+    { stage: "queued_at_relay", at: message.queued_at_relay ?? null, reached: message.queued_at_relay != null },
+    { stage: "relayed_at", at: message.relayed_at ?? null, reached: message.relayed_at != null },
+    { stage: "accepted_by_transport", at: message.accepted_at ?? null, reached: message.accepted_at != null },
+    { stage: "fetched_by_agent", at: message.fetched_at ?? null, reached: message.fetched_at != null },
+    { stage: "room_ack", at: null, reached: roomAckReached },
+    { stage: "replied", at: message.replied_at ?? null, reached: message.replied_at != null },
   ];
 }
 
@@ -236,16 +253,19 @@ function defaultGateway(hostId) {
   };
 }
 
-function readGatewaySnapshot(homeDir, hostId = "this-host") {
+function readGatewaySnapshot(homeDir, hostId = "this-host", { rootFallback = true } = {}) {
   const filePath = path.join(homeDir, "gateway.json");
   if (!fs.existsSync(filePath)) return defaultGateway(hostId);
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-    const root = parsed?.hosts?.[hostId] || parsed?.[hostId] || parsed?.local_gateway || parsed || {};
+    const scoped = parsed?.hosts?.[hostId] || parsed?.[hostId];
+    const root = scoped || (rootFallback ? (parsed?.local_gateway || parsed || {}) : {});
     const statuses = new Set(["ok", "degraded", "offline", "unavailable"]);
     const status = statuses.has(root.status) ? root.status : root.connected === true ? "ok" : "unavailable";
     const cursor = typeof root.cursor === "string" || typeof root.cursor === "number" ? redactText(String(root.cursor)) : null;
     const queued = Number(root.queued_at_relay);
+    const present = Boolean(scoped) || (rootFallback && parsed && typeof parsed === "object");
+    if (!present) return defaultGateway(hostId);
     return {
       ...defaultGateway(hostId),
       present: true,
@@ -258,13 +278,11 @@ function readGatewaySnapshot(homeDir, hostId = "this-host") {
   }
 }
 
-function remoteGateway(hostId) {
-  return defaultGateway(hostId);
-}
-
 function relayEdgeStatus(host, hub) {
   if (host.status === "offline") return "offline";
-  if (hub.available && host.gateway.present && host.gateway.status === "ok") return "active";
+  if (!hub.available) return "unavailable";
+  if (host.gateway.present && host.gateway.status === "ok") return "active";
+  if (host.relay) return "active";
   return "unavailable";
 }
 
@@ -283,13 +301,17 @@ function safeSshTarget(value) {
   return raw;
 }
 
-function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvailable = false, now = Date.now() }) {
+function buildTopology({ db, storeExists, homeDir, workspaceRegistry, harnessRegistry, now = Date.now() }) {
   const workspaceCapabilities = new Map(workspaceRegistry.list().map((item) => [item.id, Boolean(item.supportsDraftWait)]));
   const sessions = db
     ? db.prepare("SELECT * FROM sessions ORDER BY last_seen_at DESC, session_id ASC").all().map(projectSession)
     : [];
   const machinePath = getMachinesPath(homeDir);
   const machines = listMachines(homeDir);
+  const relayData = parseRelayFiles(homeDir, now);
+  const relayList = relayData.relays;
+  const mcpMachines = machines.filter((m) => (m.transport || "") === "mcp" || Boolean(m.hub));
+  const latestRelay = relayList.slice().sort((a, b) => (b.updated_at ?? 0) - (a.updated_at ?? 0) || a.hub.localeCompare(b.hub))[0] || null;
   const localSessions = sessions;
   const localGateway = readGatewaySnapshot(homeDir);
   const localHost = {
@@ -299,6 +321,7 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvai
     role: "local",
     status: "online",
     transport_kind: "local",
+    reachable: true,
     gateway: localGateway,
     workspaces: WORKSPACE_IDS.map((workspace) => ({
       workspace,
@@ -309,7 +332,19 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvai
 
   const remoteHosts = machines.map((machine) => {
     const hostId = redactText(String(machine.name || ""));
-    const gateway = remoteGateway(hostId);
+    const gateway = readGatewaySnapshot(homeDir, hostId, { rootFallback: false });
+    const rawHub = machine.hub ? String(machine.hub) : null;
+    const redactedHub = rawHub ? redactText(rawHub) : null;
+    const relay = relayList.find((r) =>
+      (redactedHub && r.hub === redactedHub) ||
+      r.machine === hostId ||
+      r.hub === hostId
+    ) || null;
+    const status = gateway.present && gateway.status === "offline"
+      ? "offline"
+      : gateway.present && gateway.status === "ok"
+        ? "online"
+        : "configured";
     const workspaces = WORKSPACE_IDS.map((workspace) => ({
       workspace,
       supports_draft_wait: Boolean(workspaceCapabilities.get(workspace)),
@@ -318,35 +353,81 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvai
     return {
       id: `host:${hostId}`,
       host_id: hostId,
-      label: redactText(hostId),
+      label: hostId,
       role: "remote",
-      status: gateway.status === "offline" ? "offline" : "configured",
+      status,
       transport_kind: machine.transport || (machine.via ? "via" : machine.ssh ? "ssh" : "relay"),
       ...(machine.ssh ? { ssh: safeSshTarget(machine.ssh) } : {}),
+      ...(redactedHub ? { hub: redactedHub } : {}),
+      ...(relay ? { relay } : {}),
+      reachable: status === "online" ? true : status === "offline" ? false : null,
       gateway,
       workspaces,
     };
   });
   const hosts = [localHost, ...remoteHosts];
+  const webhookNodes = (() => {
+    try {
+      return listWebhooks(homeDir);
+    } catch {
+      return [];
+    }
+  })();
+  const webhookConfigured = webhookNodes.length;
+  const webhookAliases = webhookNodes.map((node) => redactText(node.alias || "")).filter(Boolean).sort();
+  const hasWebhookAdapter = Boolean(harnessRegistry && harnessRegistry.list().some((item) => item.id === "webhook"));
+  const webhookAvailable = hasWebhookAdapter && webhookConfigured > 0;
   const hub = {
     id: "hub",
     kind: "hub",
     label: "Cloud Relay Hub",
-    available: false,
-    status: "unavailable",
-    cursor: null,
-    reason: "cloud relay hub service not implemented (remote.cloud-relay-hub)",
+    available: relayData.available,
+    status: relayData.available ? "ok" : "unavailable",
+    cursor: latestRelay?.last_cursor ?? null,
+    updated_at: latestRelay?.updated_at ?? null,
+    age_ms: latestRelay?.age_ms ?? null,
+    reason: relayData.available
+      ? null
+      : mcpMachines.length > 0
+        ? "mcp hub configured but no relay cursor state under ~/.hail/relays yet"
+        : RELAYS_REASON,
   };
-  const cloudbots = CLOUDBOTS.map((cloudbot) => ({
-    ...cloudbot,
-    kind: "cloudbot",
-    available: false,
-    status: "unavailable",
-    reason: "cloudbots track not implemented",
-  }));
+  const cloudbots = CLOUDBOTS.map((cloudbot) => {
+    if (cloudbot.id === "cloudbot:webhook") {
+      return {
+        id: cloudbot.id,
+        kind: "cloudbot",
+        label: cloudbot.label,
+        protocol: cloudbot.protocol,
+        available: webhookAvailable,
+        status: webhookAvailable ? "ok" : "unavailable",
+        reason: webhookAvailable
+          ? null
+          : !hasWebhookAdapter
+            ? "webhook harness adapter not registered"
+            : "webhook adapter available but no webhook nodes configured (~/.hail/webhooks.json)",
+        configured_count: webhookConfigured,
+        aliases: webhookAliases,
+        rate_limit: null,
+      };
+    }
+    return {
+      id: cloudbot.id,
+      kind: "cloudbot",
+      label: cloudbot.label,
+      protocol: cloudbot.protocol,
+      available: false,
+      status: "unavailable",
+      reason: `${cloudbot.stage} not implemented`,
+      configured_count: 0,
+      aliases: [],
+      rate_limit: null,
+    };
+  });
   const edges = [];
   for (const host of hosts) {
     const status = relayEdgeStatus(host, hub);
+    const cursor = host.relay?.last_cursor ?? host.gateway.cursor ?? null;
     edges.push({
       from: host.id,
       to: hub.id,
@@ -355,9 +436,9 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvai
       label: status === "offline" && host.gateway.queued_at_relay > 0
         ? `queued_at_relay ×${host.gateway.queued_at_relay}`
         : status === "active"
-          ? `cursor ${host.gateway.cursor || "—"}`
+          ? `cursor ${cursor || "—"}`
           : "",
-      cursor: host.gateway.cursor,
+      cursor,
       queued_at_relay: host.gateway.queued_at_relay,
     });
   }
@@ -372,12 +453,13 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvai
   }
   for (const host of remoteHosts) {
     if (!["ssh", "via"].includes(host.transport_kind)) continue;
+    const status = host.status === "offline" ? "offline" : host.status === "online" ? "active" : "unavailable";
     edges.push({
       from: localHost.id,
       to: host.id,
       kind: "direct",
       transport_kind: host.transport_kind,
-      status: "unavailable",
+      status,
       label: host.transport_kind,
     });
   }
@@ -389,36 +471,51 @@ function buildTopology({ db, storeExists, homeDir, workspaceRegistry, relaysAvai
     sources: {
       sessions: storeExists ? "ok" : "empty",
       machines: remoteHosts.length > 0 ? "ok" : "empty",
-      relays: relaysAvailable ? "ok" : "unavailable",
+      relays: relayData.available ? "ok" : "unavailable",
       schedules: db && hasTable(db, "schedules") ? "ok" : "unavailable",
-      cloudbots: "unavailable",
+      cloudbots: cloudbots.some((cloudbot) => cloudbot.available) ? "ok" : "unavailable",
     },
   }, now);
 }
 
-function parseRelayFiles(homeDir, now) {
+function parseRelayFiles(homeDir, now = Date.now()) {
   const relayDir = path.join(homeDir, "relays");
-  if (!fs.existsSync(relayDir)) return { available: false, reason: RELAYS_REASON, relays: [] };
+  const empty = { available: false, reason: RELAYS_REASON, relays: [], pendingAckIds: new Set() };
+  if (!fs.existsSync(relayDir)) return empty;
   let files;
   try {
     files = fs.readdirSync(relayDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".json"));
   } catch {
-    return { available: false, reason: RELAYS_REASON, relays: [] };
+    return empty;
   }
   const relays = [];
+  const pendingAckIds = new Set();
   for (const entry of files) {
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(relayDir, entry.name), "utf8"));
       const hub = redactText(typeof parsed.hub === "string" ? parsed.hub : path.basename(entry.name, ".json"));
+      const machine = typeof parsed.machine === "string" && parsed.machine ? redactText(parsed.machine) : null;
       const cursor = parsed.last_cursor ?? parsed.cursor ?? null;
       const updatedAt = Number(parsed.updated_at ?? parsed.updatedAt ?? 0) || null;
-      relays.push({ hub, last_cursor: cursor === null ? null : redactText(String(cursor)), updated_at: updatedAt });
+      const pending = Array.isArray(parsed.pending_acks)
+        ? parsed.pending_acks.filter((item) => typeof item === "string" && item)
+        : [];
+      for (const id of pending) pendingAckIds.add(id);
+      relays.push({
+        hub,
+        machine,
+        last_cursor: cursor === null ? null : redactText(String(cursor)),
+        updated_at: updatedAt,
+        age_ms: updatedAt ? Math.max(0, now - updatedAt) : null,
+        pending_ack_count: pending.length,
+      });
     } catch {
       // 壞掉的快照不外洩錯誤內文，也不會阻止其他面板載入。
     }
   }
   relays.sort((a, b) => a.hub.localeCompare(b.hub));
-  return relays.length > 0 ? { available: true, relays } : { available: false, reason: RELAYS_REASON, relays: [] };
+  if (relays.length === 0) return empty;
+  return { available: true, relays, pendingAckIds };
 }
 
 function hasTable(db, name) {
@@ -568,7 +665,8 @@ export function createWebUiTelemetry({
       storeExists: exists,
       homeDir,
       workspaceRegistry,
-      relaysAvailable: parseRelayFiles(homeDir, Date.now()).available,
+      harnessRegistry,
+      now: Date.now(),
     }));
   }
 
@@ -584,6 +682,7 @@ export function createWebUiTelemetry({
     const askId = searchParams?.get("ask_id");
     const broadcastId = searchParams?.get("broadcast_id");
     const session = searchParams?.get("session");
+    const relayData = parseRelayFiles(homeDir, Date.now());
     return withStore((db) => {
       if (!db) return apiEnvelope({ count: 0, items: [] });
       const where = [];
@@ -601,19 +700,20 @@ export function createWebUiTelemetry({
       }
       const predicate = where.length ? `WHERE ${where.join(" AND ")}` : "";
       const rows = db.prepare(`SELECT * FROM messages ${predicate} ORDER BY created_at DESC, message_id DESC LIMIT ?`).all(...params, limit);
-      const items = rows.map((row) => mapReceipt(row, row, db, include === "body"));
+      const items = rows.map((row) => mapReceipt(row, row, db, include === "body", relayData));
       return apiEnvelope({ count: items.length, items });
     });
   }
 
   function messageDetail(id, { includeBody = false } = {}) {
     if (!id) throw new WebUiError("Message or broadcast ID is required", "invalid_args", false);
+    const relayData = parseRelayFiles(homeDir, Date.now());
     return withStore((db) => {
       if (!db) throw new WebUiError(`Message or broadcast not found: ${id}`, "not_found", false);
       const receiptResult = inspectReceipt({ db, homeDir }, id);
       if (receiptResult.kind === "broadcast") {
         const recipientRows = db.prepare("SELECT * FROM messages WHERE broadcast_id = ? ORDER BY created_at ASC").all(receiptResult.broadcast_id);
-        const recipients = recipientRows.map((row) => mapReceipt(row, row, db, false));
+        const recipients = recipientRows.map((row) => mapReceipt(row, row, db, false, relayData));
         const suppressionRows = hasTable(db, "broadcast_suppressions")
           ? db.prepare("SELECT * FROM broadcast_suppressions WHERE broadcast_id = ? ORDER BY created_at ASC").all(receiptResult.broadcast_id)
           : [];
@@ -625,8 +725,8 @@ export function createWebUiTelemetry({
       }
       const receipt = receiptResult.receipt;
       const row = db.prepare("SELECT * FROM messages WHERE message_id = ? LIMIT 1").get(receipt.message_id);
-      const projected = mapReceipt(receipt, row, db, includeBody);
-      return apiEnvelope({ kind: "message", receipt: projected, timeline: timelineFor(projected) });
+      const projected = mapReceipt(receipt, row, db, includeBody, relayData);
+      return apiEnvelope({ kind: "message", receipt: projected, timeline: timelineFor(projected, relayData) });
     });
   }
 
@@ -652,8 +752,9 @@ export function createWebUiTelemetry({
   }
 
   function relays() {
-    const result = parseRelayFiles(homeDir, Date.now());
-    return apiEnvelope(result);
+    const data = parseRelayFiles(homeDir, Date.now());
+    if (!data.available) return apiEnvelope({ available: false, reason: data.reason, relays: [] });
+    return apiEnvelope({ available: true, relays: data.relays });
   }
 
   function snapshot() {
