@@ -143,6 +143,7 @@ function migrateSchema(db) {
         target_session TEXT PRIMARY KEY,
         window_started_at INTEGER NOT NULL,
         hit_count INTEGER NOT NULL,
+        hit_times_json TEXT NOT NULL DEFAULT '[]',
         updated_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_broadcast_suppression_route
@@ -162,6 +163,11 @@ function migrateSchema(db) {
     ];
     for (const [column, ddl] of additions) {
       if (!existing.has(column)) db.exec(`ALTER TABLE sessions ADD COLUMN ${ddl}`);
+    }
+
+    const callbackLimitColumns = new Set(db.prepare("PRAGMA table_info(webhook_callback_limits)").all().map((c) => c.name));
+    if (!callbackLimitColumns.has("hit_times_json")) {
+      db.exec("ALTER TABLE webhook_callback_limits ADD COLUMN hit_times_json TEXT NOT NULL DEFAULT '[]'");
     }
 
     const messageColumns = new Set(db.prepare("PRAGMA table_info(messages)").all().map((c) => c.name));
@@ -659,7 +665,7 @@ export function consumeBroadcastSuppression(db, broadcastId, recipientSession, s
     .run(Date.now(), broadcastId, recipientSession, senderSession).changes > 0;
 }
 
-export function consumeWebhookCallbackSlot(
+export function consumeWebhookCallbackSlotInTransaction(
   db,
   targetSession,
   { now = Date.now(), windowMs = 60_000, maxRequests = 5 } = {}
@@ -668,32 +674,58 @@ export function consumeWebhookCallbackSlot(
   const target = String(targetSession);
   const window = Math.max(1, Number(windowMs) || 60_000);
   const max = Math.max(1, Math.floor(Number(maxRequests) || 5));
+  // 清除沒有滑動窗內命中的 session row；每個近期活躍的原發訊者只保留一列。
+  db.prepare("DELETE FROM webhook_callback_limits WHERE updated_at < ?").run(now - window);
+  const row = db.prepare(
+    "SELECT window_started_at, hit_count, hit_times_json, updated_at FROM webhook_callback_limits WHERE target_session = ?"
+  ).get(target);
+  let hitTimes = [];
+  if (row) {
+    try {
+      const parsed = JSON.parse(row.hit_times_json || "[]");
+      if (Array.isArray(parsed)) hitTimes = parsed.map(Number).filter(Number.isFinite);
+    } catch {
+      hitTimes = [];
+    }
+    // 舊版固定窗 row 遷移後沒有逐筆時間戳；將剩餘計數保守地視為都發生於最後一次更新時間。
+    if (hitTimes.length === 0 && row.hit_count > 0) {
+      hitTimes = Array(Math.min(max, Math.max(0, row.hit_count))).fill(Number(row.updated_at) || now);
+    }
+  }
+  // 真正滑動窗：只保留距 now 小於 window 的命中，窗邊界不會重置整個 bucket。
+  const activeHits = hitTimes.filter((timestamp) => now - timestamp < window).sort((a, b) => a - b);
+  if (activeHits.length >= max) {
+    const retryAfterMs = Math.max(1, activeHits[0] + window - now);
+    return { allowed: false, retryAfterMs, remaining: 0 };
+  }
+  activeHits.push(now);
+  const oldestHit = Math.min(...activeHits);
+  db.prepare(`INSERT INTO webhook_callback_limits
+    (target_session, window_started_at, hit_count, hit_times_json, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(target_session) DO UPDATE SET
+      window_started_at = excluded.window_started_at,
+      hit_count = excluded.hit_count,
+      hit_times_json = excluded.hit_times_json,
+      updated_at = excluded.updated_at`)
+    .run(target, oldestHit, activeHits.length, JSON.stringify(activeHits), now);
+  return { allowed: true, retryAfterMs: 0, remaining: Math.max(0, max - activeHits.length) };
+}
+
+/**
+ * 公開交易包裝，供獨立 callback rate checks 與確定性測試使用；
+ * Router 會在訊息 claim + insert 的既有交易中直接呼叫 InTransaction 版本。
+ */
+export function consumeWebhookCallbackSlot(
+  db,
+  targetSession,
+  options = {}
+) {
   db.exec("BEGIN IMMEDIATE");
   try {
-    const row = db.prepare("SELECT window_started_at, hit_count FROM webhook_callback_limits WHERE target_session = ?")
-      .get(target);
-    const inWindow = row && now >= row.window_started_at && now - row.window_started_at < window;
-    if (inWindow && row.hit_count >= max) {
-      const retryAfterMs = Math.max(1, window - (now - row.window_started_at));
-      db.exec("COMMIT");
-      return { allowed: false, retryAfterMs, remaining: 0 };
-    }
-    if (inWindow) {
-      const hitCount = row.hit_count + 1;
-      db.prepare("UPDATE webhook_callback_limits SET hit_count = ?, updated_at = ? WHERE target_session = ?")
-        .run(hitCount, now, target);
-      db.exec("COMMIT");
-      return { allowed: true, retryAfterMs: 0, remaining: Math.max(0, max - hitCount) };
-    }
-    db.prepare(`INSERT INTO webhook_callback_limits (target_session, window_started_at, hit_count, updated_at)
-      VALUES (?, ?, 1, ?)
-      ON CONFLICT(target_session) DO UPDATE SET
-        window_started_at = excluded.window_started_at,
-        hit_count = 1,
-        updated_at = excluded.updated_at`)
-      .run(target, now, now);
+    const result = consumeWebhookCallbackSlotInTransaction(db, targetSession, options);
     db.exec("COMMIT");
-    return { allowed: true, retryAfterMs: 0, remaining: max - 1 };
+    return result;
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;

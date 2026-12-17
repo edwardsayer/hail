@@ -60,8 +60,8 @@ pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` �
   - 驗簽同出站契約 + 時間戳容忍窗（預設 5 分鐘，`401 invalid_signature`）；body 上限 256KB（`413 payload_too_large`）；缺／錯 `ask_id` → `404 unknown_ask`；`ask_id` 非發往該節點 → `403 ask_target_mismatch`。
   - 入站一律以 **Pointer Envelope** 寫入本地 SQLite 並以 `dispatchMessage()` 喚醒原發訊本機 Agent（走原 Harness `deliver()`／workspace `hostWake()` 路徑）。
   - Loop Guard：`hop_count` 由 `parent.hop_count + 1` 推導，外部聲稱更低一律不採信（只取較大值）；`max_hops` 沿用 parent（外部不可放寬）；達 `max_hops` 時 Router 強制 `expects_reply=false` 並回報 `loop_guard_capped: true`。
-  - **Wake-rate cap**：同一原發訊 session 所有 webhook 節點合計預設最多 5 次 callback／60 秒；SQLite `BEGIN IMMEDIATE` 原子計數，可跨 Gateway 重啟與並行請求保留上限；超限回 `429 wake_rate_limited` 並帶 `retry_after_ms`。同一 `ask_id` 只接受一次 callback，重複回呼回 `409 ask_already_replied`，不再寫入訊息或喚醒。
-- **測試**：`test/webhook-adapter.test.mjs`（簽章、設定／CLI、HTTP 回應映射、secret 不洩漏、callback 驗簽／授權／Loop Guard／wake-rate cap（含 server restart）／duplicate ask 防護、PoC-1 模擬 Bot 完整回圈）。
+  - **Wake-rate cap**：同一原發訊 session 所有 webhook 節點合計預設最多 5 次 callback／任意連續 60 秒（SQLite 滑動視窗）；callback ask claim、rate slot 與 reply row 在同一 `BEGIN IMMEDIATE` 交易提交，跨 process／Gateway 重啟均原子生效。超限回 `429 wake_rate_limited` 並帶 `Retry-After`／`retry_after_ms`；同一 `ask_id` 重複回呼回 `409 ask_already_replied`，不會重複寫入訊息或喚醒。回覆已提交後，即使後續本機 Harness 喚醒失敗，rate slot 仍保留（fail-closed）；閒置超過視窗的限流 row 會在後續請求時清理。
+- **測試**：`test/webhook-adapter.test.mjs`（簽章、設定／CLI、HTTP 回應映射、secret 不洩漏、callback 驗簽／授權／Loop Guard／sliding-window wake-rate cap（含 window expiration、server/store restart）／跨 SQLite connection 原子 duplicate ask claim／PoC-1 模擬 Bot 完整回圈）。
 
 ## 2. Workspace adapters（宿主端）
 

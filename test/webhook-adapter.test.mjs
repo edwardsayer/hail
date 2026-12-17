@@ -7,7 +7,8 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { openStore, getMessage, getSession } from "../src/store.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { openStore, getMessage, getSession, insertMessage, upsertSession, consumeWebhookCallbackSlot } from "../src/store.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
 import { dispatchMessage, drainInbox, readMessageById } from "../src/router.mjs";
 import {
@@ -189,6 +190,73 @@ function createFakeAskerAdapter(id = "poc-agent") {
     },
   };
 }
+
+test("webhook callback limiter enforces a sliding window and deterministic expiration", () => {
+  const home = makeTempDir("hail-webhook-window-");
+  try {
+    const store = openStore(home);
+    try {
+      const config = { windowMs: 1000, maxRequests: 2 };
+      assert.equal(consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 0 }).allowed, true);
+      assert.equal(consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 900 }).allowed, true);
+
+      // Fixed bucket implementation would reset just after t=1000; rolling window must still count t=900.
+      const boundary = consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 1001 });
+      assert.equal(boundary.allowed, true);
+      const capped = consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 1002 });
+      assert.equal(capped.allowed, false);
+      assert.equal(capped.retryAfterMs, 898);
+
+      // The t=900 hit expires at t=1900; oldest active hit then advances and a new slot is available.
+      const expired = consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 1900 });
+      assert.equal(expired.allowed, true);
+      assert.equal(expired.remaining, 0);
+    } finally {
+      store.close();
+    }
+  } finally {
+    cleanupDirs([home]);
+  }
+});
+
+test("webhook callback rate limiter migrates legacy fixed-window rows conservatively", () => {
+  const home = makeTempDir("hail-webhook-window-migration-");
+  try {
+    fs.mkdirSync(home, { recursive: true });
+    const db = new DatabaseSync(path.join(home, "hail.db"));
+    db.exec(`CREATE TABLE webhook_callback_limits (
+      target_session TEXT PRIMARY KEY,
+      window_started_at INTEGER NOT NULL,
+      hit_count INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`);
+    db.prepare(`INSERT INTO webhook_callback_limits
+      (target_session, window_started_at, hit_count, updated_at) VALUES (?, ?, ?, ?)`)
+      .run("legacy-agent", 1000, 2, 5000);
+    db.close();
+
+    const store = openStore(home);
+    try {
+      const columns = store.db.prepare("PRAGMA table_info(webhook_callback_limits)").all().map((column) => column.name);
+      assert.ok(columns.includes("hit_times_json"));
+      const migrated = consumeWebhookCallbackSlot(store.db, "legacy-agent", {
+        now: 5100,
+        windowMs: 60_000,
+        maxRequests: 5,
+      });
+      assert.equal(migrated.allowed, true);
+      assert.equal(migrated.remaining, 2, "legacy hits are conservatively counted from their last update time");
+      const row = store.db.prepare("SELECT hit_count, hit_times_json FROM webhook_callback_limits WHERE target_session = ?")
+        .get("legacy-agent");
+      assert.equal(row.hit_count, 3);
+      assert.equal(JSON.parse(row.hit_times_json).length, 3);
+    } finally {
+      store.close();
+    }
+  } finally {
+    cleanupDirs([home]);
+  }
+});
 
 test("webhook HMAC signature signs timestamp+body and rejects tamper/replay", () => {
   const timestamp = 1_700_000_000_000;
@@ -509,6 +577,117 @@ test("dispatchMessage marks webhook HTTP success as accepted_by_transport and HT
   } finally {
     if (bot) await bot.close().catch(() => {});
     store.close();
+    cleanupDirs([home]);
+  }
+});
+
+test("atomic webhook callback reply claim prevents duplicate dispatch across SQLite connections", async () => {
+  const home = makeTempDir("hail-webhook-atomic-claim-");
+  const storeA = openStore(home);
+  const storeB = openStore(home);
+  let releaseDelivery;
+  let markDeliveryStarted;
+  const deliveryStarted = new Promise((resolve) => {
+    markDeliveryStarted = resolve;
+  });
+  const deliveryGate = new Promise((resolve) => {
+    releaseDelivery = resolve;
+  });
+  const wakes = [];
+  const adapter = {
+    id: "atomic-agent",
+    capabilities: ["idle-wake"],
+    detect: () => ({ matched: false }),
+    async deliver(targetSession, envelope, msg) {
+      wakes.push({ targetSession, envelope, msg });
+      markDeliveryStarted();
+      await deliveryGate;
+      return { status: "woken", detail: "test wake" };
+    },
+  };
+  const registry = createHarnessRegistry([adapter]);
+  try {
+    upsertSession(storeA.db, {
+      session_id: "atomic-asker",
+      name: "atomic-asker",
+      harness: "atomic-agent",
+      cwd: "test",
+      pid: 0,
+      capabilities: ["idle-wake"],
+      name_is_default: 1,
+    });
+    upsertSession(storeA.db, {
+      session_id: "webhook:atomic-bot",
+      name: "atomic-bot",
+      harness: "webhook",
+      cwd: "webhook",
+      pid: 0,
+      capabilities: ["http-webhook", "queue-while-busy"],
+      name_is_default: 1,
+    });
+    insertMessage(storeA.db, {
+      message_id: "atomic-parent-message",
+      ask_id: "atomic-parent-ask",
+      from_session: "atomic-asker",
+      from_name: "atomic-asker",
+      to_session: "webhook:atomic-bot",
+      to_name: "atomic-bot",
+      text: "original ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+
+    const botIdentity = {
+      session_id: "webhook:atomic-bot",
+      name: "atomic-bot",
+      harness: "webhook",
+      cwd: "webhook",
+      capabilities: ["http-webhook", "queue-while-busy"],
+    };
+    const callbackOptions = {
+      to: "atomic-asker",
+      text: "one callback reply",
+      expectsReply: false,
+      askId: "atomic-parent-ask",
+      replyToId: "atomic-parent-message",
+      hopCount: 2,
+      maxHops: 4,
+      deliveryMode: "pointer",
+      atomicReplyToId: "atomic-parent-message",
+      callbackRateLimit: {
+        targetSession: "atomic-asker",
+        now: 10_000,
+        windowMs: 60_000,
+        maxRequests: 2,
+      },
+    };
+
+    const firstDispatch = dispatchMessage(storeA, registry, botIdentity, callbackOptions);
+    await deliveryStarted;
+    await assert.rejects(
+      () => dispatchMessage(storeB, registry, botIdentity, callbackOptions),
+      (error) => error.code === "ask_already_replied"
+    );
+    assert.equal(wakes.length, 1);
+    assert.equal(
+      storeA.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'atomic-parent-message'").get().count,
+      1
+    );
+    assert.equal(
+      storeA.db.prepare("SELECT hit_count FROM webhook_callback_limits WHERE target_session = 'atomic-asker'").get().hit_count,
+      1,
+      "a duplicate callback claim must not consume a second rate slot"
+    );
+
+    releaseDelivery();
+    const firstResult = await firstDispatch;
+    assert.equal(firstResult.delivery, "accepted_by_transport");
+  } finally {
+    releaseDelivery?.();
+    storeB.close();
+    storeA.close();
     cleanupDirs([home]);
   }
 });

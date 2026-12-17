@@ -1,6 +1,6 @@
 import http from "node:http";
 import { HailError } from "../../errors.mjs";
-import { consumeWebhookCallbackSlot, openStore, getMessage, getSession } from "../../store.mjs";
+import { openStore, getMessage, getSession } from "../../store.mjs";
 import { dispatchMessage } from "../../router.mjs";
 import { createHarnessRegistry } from "../harness/registry.mjs";
 import { createWorkspaceRegistry } from "../workspace/registry.mjs";
@@ -77,22 +77,6 @@ export async function ingestWebhookCallback({
     throw callbackError(`ask_id ${askRef} has already received a callback reply.`, "ask_already_replied");
   }
 
-  // 限制所有 Webhook Bot 對同一個原發訊 session 的喚醒頻率；計數器在 SQLite
-  // BEGIN IMMEDIATE 交易中更新，可跨 process／Gateway 重啟保持上限且避免併發超額。
-  const wakeSlot = consumeWebhookCallbackSlot(store.db, parent.from_session, {
-    now,
-    windowMs: wakeWindowMs,
-    maxRequests: maxWakes,
-  });
-  if (!wakeSlot.allowed) {
-    const retryAfterSec = Math.max(1, Math.ceil(wakeSlot.retryAfterMs / 1000));
-    throw callbackError(
-      `webhook callback wake rate limit reached; retry after ${retryAfterSec}s.`,
-      "wake_rate_limited",
-      { retry_after_ms: wakeSlot.retryAfterMs }
-    );
-  }
-
   // 外部不可信：hop_count 只能往上加，不能低報；max_hops 沿用原始訊息，不允許外部放寬。
   const derivedHop = (parent.hop_count || 1) + 1;
   const claimedHop = Number(payload.hop_count);
@@ -122,6 +106,13 @@ export async function ingestWebhookCallback({
     hopCount,
     maxHops,
     room: parent.room || "global",
+    atomicReplyToId: parent.message_id,
+    callbackRateLimit: {
+      targetSession: parent.from_session,
+      now,
+      windowMs: wakeWindowMs,
+      maxRequests: maxWakes,
+    },
     // 不可信外部來源一律走 Pointer Envelope 門鈴（原文先落本地 SQLite，由 Agent 自行 hail read）。
     deliveryMode: "pointer",
   });

@@ -96,7 +96,7 @@ export const SKILL_TEXT = `# Hail CLI Manual (User-level Cross-Harness Walkie-Ta
   \`hail webhook serve [--port 8787 --host 127.0.0.1]\` → \`POST http://127.0.0.1:8787/hail/webhook/callback\`
   Callbacks must carry a valid HMAC signature + timestamp within 5 minutes and the original \`ask_id\`;
   the reply is written as a pointer-envelope doorbell and wakes the original local asker.
-  Callbacks are capped at 5 per original local session per 60 seconds (SQLite-backed across Gateway restarts; excess replies receive HTTP 429); one ask accepts only one callback (duplicates receive HTTP 409).
+  Callbacks use a SQLite-backed sliding window capped at 5 per original local session per 60 seconds across Gateway restarts (excess replies receive HTTP 429); the callback claim and reply row commit atomically, so an ask accepts only one callback even across processes (duplicates receive HTTP 409). Once a reply is persisted, its rate slot remains consumed even if local wake delivery fails.
   \`hop_count\` is derived as parent+1 (never lowered) and capped by the parent's \`max_hops\`.
 
 ## Protocol Rules (Loop Guard)
