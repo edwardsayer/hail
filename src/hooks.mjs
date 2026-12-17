@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { isPeekDisabled, mergeHostHint } from "./adapters/harness/host-identity.mjs";
 import { drainInbox, formatEnvelope, registerAgent, unregisterAgent } from "./router.mjs";
-import { getSession, updateSessionActivity } from "./store.mjs";
+import { cancelSchedulesForOwner, getSession, updateSessionActivity } from "./store.mjs";
 
 const DRAIN_EVENTS = new Set([
   "SessionStart",
@@ -66,7 +66,8 @@ export function runHook(
 
   if (event === "SessionEnd") {
     const unregistered = unregisterAgent(store, identity.session_id);
-    return { event, messages: [], context: "", registered: false, unregistered, activity: null };
+    const cancelledSchedules = cancelSchedulesForOwner(store.db, identity.session_id, "session_ended");
+    return { event, messages: [], context: "", registered: false, unregistered, cancelled_schedules: cancelledSchedules, activity: null };
   }
 
   let registered = false;

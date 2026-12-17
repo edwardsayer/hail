@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -152,6 +153,33 @@ function migrateSchema(db) {
         restricted INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS schedules (
+        schedule_id TEXT PRIMARY KEY,
+        owner_session TEXT NOT NULL,
+        owner_name TEXT NOT NULL DEFAULT '',
+        host_pid INTEGER NOT NULL DEFAULT 0,
+        host_birth_ms INTEGER NOT NULL DEFAULT 0,
+        room TEXT NOT NULL DEFAULT 'global',
+        workspace_type TEXT NOT NULL DEFAULT '',
+        workspace_target TEXT NOT NULL DEFAULT '',
+        mode TEXT NOT NULL DEFAULT 'message',
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        next_run_at INTEGER NOT NULL,
+        interval_ms INTEGER,
+        if_idle INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'active',
+        claimed_by TEXT NOT NULL DEFAULT '',
+        claimed_at INTEGER,
+        run_count INTEGER NOT NULL DEFAULT 0,
+        last_run_at INTEGER,
+        last_error TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_schedules_status_next ON schedules(status, next_run_at);
+      CREATE INDEX IF NOT EXISTS idx_schedules_owner ON schedules(owner_session, status);
+      CREATE INDEX IF NOT EXISTS idx_schedules_host ON schedules(host_pid, host_birth_ms, status);
     `);
 
     const existing = new Set(db.prepare("PRAGMA table_info(sessions)").all().map((c) => c.name));
@@ -947,4 +975,287 @@ function safeJsonParse(str, fallback) {
   } catch {
     return fallback;
   }
+}
+
+export function deserializeScheduleRow(row) {
+  if (!row) return null;
+  return {
+    ...row,
+    host_pid: Number(row.host_pid) || 0,
+    host_birth_ms: Number(row.host_birth_ms) || 0,
+    payload: safeJsonParse(row.payload_json, {}),
+    interval_ms: row.interval_ms == null ? null : Number(row.interval_ms),
+    if_idle: Boolean(row.if_idle),
+    run_count: Number(row.run_count) || 0,
+  };
+}
+
+export function createSchedule(db, schedule) {
+  const now = Number(schedule.created_at) || Date.now();
+  const scheduleId = String(schedule.schedule_id || `sch-${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`);
+  const intervalMs =
+    schedule.interval_ms == null || Number(schedule.interval_ms) <= 0 ? null : Number(schedule.interval_ms);
+  const nextRunAt = Number(schedule.next_run_at) || now + (intervalMs || 0);
+  const payloadJson =
+    typeof schedule.payload_json === "string"
+      ? schedule.payload_json
+      : JSON.stringify(schedule.payload ?? {});
+
+  db.prepare(`
+    INSERT INTO schedules (
+      schedule_id, owner_session, owner_name, host_pid, host_birth_ms,
+      room, workspace_type, workspace_target, mode, payload_json,
+      next_run_at, interval_ms, if_idle, status, claimed_by, claimed_at,
+      run_count, last_run_at, last_error, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, 0, NULL, '', ?, ?)
+  `).run(
+    scheduleId,
+    String(schedule.owner_session),
+    String(schedule.owner_name || ""),
+    Number(schedule.host_pid) || 0,
+    Number(schedule.host_birth_ms) || 0,
+    String(schedule.room || "global"),
+    String(schedule.workspace_type || ""),
+    String(schedule.workspace_target || ""),
+    String(schedule.mode || "message"),
+    payloadJson,
+    nextRunAt,
+    intervalMs,
+    schedule.if_idle ? 1 : 0,
+    String(schedule.status || "active"),
+    now,
+    now
+  );
+  return getSchedule(db, scheduleId);
+}
+
+export function getSchedule(db, idOrPrefix) {
+  const target = String(idOrPrefix || "").trim();
+  if (!target) return null;
+  const exact = db.prepare("SELECT * FROM schedules WHERE schedule_id = ?").get(target);
+  if (exact) return deserializeScheduleRow(exact);
+
+  const escaped = target.replace(/[\\%_]/g, "\\$&");
+  const matches = db
+    .prepare("SELECT * FROM schedules WHERE schedule_id LIKE ? ESCAPE '\\' ORDER BY created_at DESC LIMIT 5")
+    .all(`${escaped}%`);
+  if (matches.length === 0) return null;
+  if (matches.length > 1) {
+    throw new HailError(`Ambiguous schedule id prefix "${target}" matches ${matches.length} schedules.`, {
+      code: "ambiguous_schedule_id",
+      retryable: false,
+      details: { prefix: target, matches: matches.map((r) => r.schedule_id) },
+    });
+  }
+  return deserializeScheduleRow(matches[0]);
+}
+
+export function listSchedules(db, { ownerSession, hostPid, hostBirthMs, includeAll = false, status } = {}) {
+  const clauses = [];
+  const params = [];
+  if (ownerSession) {
+    clauses.push("owner_session = ?");
+    params.push(ownerSession);
+  }
+  if (hostPid !== undefined) {
+    clauses.push("host_pid = ?");
+    params.push(Number(hostPid) || 0);
+  }
+  if (hostBirthMs !== undefined) {
+    clauses.push("host_birth_ms = ?");
+    params.push(Number(hostBirthMs) || 0);
+  }
+  if (status) {
+    clauses.push("status = ?");
+    params.push(status);
+  } else if (!includeAll) {
+    clauses.push("status = 'active'");
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+  const rows = db.prepare(`SELECT * FROM schedules ${where} ORDER BY next_run_at ASC, created_at ASC`).all(...params);
+  return rows.map(deserializeScheduleRow);
+}
+
+export function cancelSchedule(db, idOrPrefix, { reason = "" } = {}) {
+  const existing = getSchedule(db, idOrPrefix);
+  if (!existing) {
+    throw new HailError(`Schedule not found: ${idOrPrefix}`, {
+      code: "schedule_not_found",
+      retryable: false,
+      details: { schedule_id: idOrPrefix },
+    });
+  }
+  const now = Date.now();
+  db.prepare(`
+    UPDATE schedules
+    SET status = 'cancelled',
+        claimed_by = '',
+        claimed_at = NULL,
+        last_error = CASE WHEN ? != '' THEN ? ELSE last_error END,
+        updated_at = ?
+    WHERE schedule_id = ? AND status = 'active'
+  `).run(String(reason || ""), String(reason || ""), now, existing.schedule_id);
+  return getSchedule(db, existing.schedule_id);
+}
+
+export function cancelSchedulesForOwner(db, ownerSession, reason = "session_ended") {
+  if (!ownerSession) return 0;
+  const now = Date.now();
+  return db
+    .prepare(`
+      UPDATE schedules
+      SET status = 'cancelled',
+          claimed_by = '',
+          claimed_at = NULL,
+          last_error = ?,
+          updated_at = ?
+      WHERE owner_session = ? AND status = 'active'
+    `)
+    .run(String(reason || "session_ended"), now, String(ownerSession)).changes;
+}
+
+export function cancelSchedulesForHost(db, hostPid, hostBirthMs = 0, reason = "host_exited") {
+  const pidNum = Number(hostPid) || 0;
+  if (pidNum <= 0) return 0;
+  const now = Date.now();
+  return db
+    .prepare(`
+      UPDATE schedules
+      SET status = 'cancelled',
+          claimed_by = '',
+          claimed_at = NULL,
+          last_error = ?,
+          updated_at = ?
+      WHERE host_pid = ? AND host_birth_ms = ? AND status = 'active'
+    `)
+    .run(String(reason || "host_exited"), now, pidNum, Number(hostBirthMs) || 0).changes;
+}
+
+export function claimDueSchedules(
+  db,
+  { workerId = `wrk-${process.pid}`, hostPid, hostBirthMs, now = Date.now(), limit = 10, claimTtlMs = 60000 } = {}
+) {
+  const maxRows = Math.max(1, Number(limit) || 10);
+  const staleBefore = now - Math.max(1000, Number(claimTtlMs) || 60000);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const clauses = [
+      "status = 'active'",
+      "next_run_at <= ?",
+      "(claimed_by = '' OR claimed_at IS NULL OR claimed_at < ?)",
+    ];
+    const params = [now, staleBefore];
+    if (hostPid !== undefined) {
+      clauses.push("host_pid = ?");
+      params.push(Number(hostPid) || 0);
+      if (hostBirthMs !== undefined) {
+        clauses.push("host_birth_ms = ?");
+        params.push(Number(hostBirthMs) || 0);
+      }
+    }
+    params.push(maxRows);
+    const rows = db
+      .prepare(`SELECT * FROM schedules WHERE ${clauses.join(" AND ")} ORDER BY next_run_at ASC, created_at ASC LIMIT ?`)
+      .all(...params);
+    const claimStmt = db.prepare(`
+      UPDATE schedules
+      SET claimed_by = ?, claimed_at = ?, updated_at = ?
+      WHERE schedule_id = ?
+        AND status = 'active'
+        AND (claimed_by = '' OR claimed_at IS NULL OR claimed_at < ?)
+    `);
+    const claimed = [];
+    for (const row of rows) {
+      const res = claimStmt.run(String(workerId), now, now, row.schedule_id, staleBefore);
+      if (res.changes > 0) {
+        claimed.push(deserializeScheduleRow({ ...row, claimed_by: String(workerId), claimed_at: now, updated_at: now }));
+      }
+    }
+    db.exec("COMMIT");
+    return claimed;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+export function completeScheduleRun(
+  db,
+  scheduleId,
+  { now = Date.now(), deferred = false, deferMs = 5000, error = "", fatal = false } = {}
+) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = db.prepare("SELECT * FROM schedules WHERE schedule_id = ?").get(scheduleId);
+    if (!row || row.status !== "active") {
+      db.exec("COMMIT");
+      return deserializeScheduleRow(row);
+    }
+    if (deferred) {
+      const nextAt = now + Math.max(250, Number(deferMs) || 5000);
+      db.prepare(`
+        UPDATE schedules
+        SET claimed_by = '',
+            claimed_at = NULL,
+            next_run_at = ?,
+            last_error = ?,
+            updated_at = ?
+        WHERE schedule_id = ? AND status = 'active'
+      `).run(nextAt, String(error || ""), now, scheduleId);
+    } else if (fatal) {
+      db.prepare(`
+        UPDATE schedules
+        SET status = 'failed',
+            claimed_by = '',
+            claimed_at = NULL,
+            last_run_at = ?,
+            last_error = ?,
+            updated_at = ?
+        WHERE schedule_id = ? AND status = 'active'
+      `).run(now, String(error || "schedule_failed"), now, scheduleId);
+    } else if (row.interval_ms && Number(row.interval_ms) > 0) {
+      const nextAt = now + Number(row.interval_ms);
+      db.prepare(`
+        UPDATE schedules
+        SET status = 'active',
+            claimed_by = '',
+            claimed_at = NULL,
+            run_count = run_count + 1,
+            last_run_at = ?,
+            next_run_at = ?,
+            last_error = '',
+            updated_at = ?
+        WHERE schedule_id = ? AND status = 'active'
+      `).run(now, nextAt, now, scheduleId);
+    } else {
+      db.prepare(`
+        UPDATE schedules
+        SET status = 'completed',
+            claimed_by = '',
+            claimed_at = NULL,
+            run_count = run_count + 1,
+            last_run_at = ?,
+            last_error = '',
+            updated_at = ?
+        WHERE schedule_id = ? AND status = 'active'
+      `).run(now, now, scheduleId);
+    }
+    db.exec("COMMIT");
+    return getSchedule(db, scheduleId);
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+}
+
+export function getNextScheduleTimeForHost(db, hostPid, hostBirthMs = 0) {
+  const row =
+    hostPid !== undefined && Number(hostPid) > 0
+      ? db
+          .prepare(
+            "SELECT MIN(next_run_at) AS next_at FROM schedules WHERE status = 'active' AND host_pid = ? AND host_birth_ms = ?"
+          )
+          .get(Number(hostPid), Number(hostBirthMs) || 0)
+      : db.prepare("SELECT MIN(next_run_at) AS next_at FROM schedules WHERE status = 'active'").get();
+  return row && row.next_at != null ? Number(row.next_at) : null;
 }

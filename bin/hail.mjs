@@ -1,19 +1,31 @@
 #!/usr/bin/env node
 import path from "node:path";
 import fs from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   addSessionTaintLabels,
+  cancelSchedule,
+  createSchedule,
   evaluateSessionLiveness,
   getRoomPolicy,
   getSession,
   isPidAlive,
   listRoomPolicies,
+  listSchedules,
   openReadOnlyStore,
   openStore,
   resolveHomeDir,
   setRoomPolicy,
 } from "../src/store.mjs";
+import {
+  ensureScheduleWorker,
+  parseDurationMs,
+  parseMacroSteps,
+  resolveHostBinding,
+  runScheduleWorker,
+  validateScheduleWorkspace,
+} from "../src/schedule.mjs";
 import { HailError, formatJsonError } from "../src/errors.mjs";
 import { assertCanPeek, normalizeDelegation } from "../src/policy.mjs";
 import { runDoctor } from "../src/doctor.mjs";
@@ -98,6 +110,8 @@ Commands:
                            serve: loopback callback endpoint (--port 8787 --host 127.0.0.1)
   room                     Manage room ACL / sensitivity policies (set | get | ls)
                            set: <room> [--restricted] [--label <tag>]
+  schedule                 Daemonless scoped callbacks & PTY macros (add | ls | rm)
+                           add: [<text>] --in <dur>|--every <dur> [--if-idle] [--steps <s1> ...] [--native]
 
 Global Options:
   --home <dir>             Override HAIL_HOME directory
@@ -143,6 +157,16 @@ Global Options:
   --timeout-ms <ms>        With webhook add: HTTP timeout (default 10000)
   --host <addr>            With webhook serve: bind address (default 127.0.0.1)
   --port <n>               With webhook serve: listen port (default 8787)
+  --if-idle                With send/schedule: defer until target is idle (and no user draft)
+  --in <duration>          With schedule add: one-shot delay (e.g. 10s, 15m, 1h30m)
+  --every <duration>       With schedule add: repeating interval (e.g. 5m, 1h)
+  --step, --steps <cmd>    With schedule add: repeatable PTY/native macro step (e.g. /new)
+  --macro <json|step>      With schedule add: JSON array of macro steps or step string
+  --mode <mode>            With schedule add: message | pty-macro | pi-native
+  --native                 With schedule add: force harness-native control relay (Pi ctx.newSession)
+  --ready-pattern <regex>  With schedule add: regex waited on via readScreen() between steps
+  --step-timeout-ms <ms>   With schedule add: readiness timeout per macro step (default 30000)
+  --no-worker              With schedule add: persist schedule without spawning background worker
   --dry-run                Preview install/uninstall changes without writing files
   --json                   Output JSON
   --skill                  Print agent SKILL manual and exit
@@ -214,6 +238,20 @@ async function main() {
       ask: { type: "string" },
       "max-hops": { type: "string" },
       "if-idle": { type: "boolean", default: false },
+      in: { type: "string" },
+      every: { type: "string" },
+      step: { type: "string", multiple: true },
+      steps: { type: "string", multiple: true },
+      macro: { type: "string", multiple: true },
+      mode: { type: "string" },
+      native: { type: "boolean", default: false },
+      "ready-pattern": { type: "string" },
+      "step-timeout-ms": { type: "string" },
+      "no-worker": { type: "boolean", default: false },
+      "host-pid": { type: "string" },
+      "host-birth-ms": { type: "string" },
+      "poll-ms": { type: "string" },
+      "host-check-ms": { type: "string" },
       "mark-read": { type: "boolean", default: false },
       "interactive-only": { type: "boolean", default: false },
       force: { type: "boolean", default: false },
@@ -255,8 +293,8 @@ async function main() {
 
   const cmdAliases = { reg: "register", unreg: "unregister" };
   const cmd = cmdAliases[positionals[0]] || positionals[0];
-  if (values.file !== undefined && !["send", "ask", "reply"].includes(cmd)) {
-    throw new HailError("--file is only supported by send, ask, and reply.", { code: "invalid_args" });
+  if (values.file !== undefined && !["send", "ask", "reply", "schedule"].includes(cmd)) {
+    throw new HailError("--file is only supported by send, ask, reply, and schedule.", { code: "invalid_args" });
   }
   if (values["all-prefix"] && cmd !== "send") {
     throw new HailError("--all-prefix is only supported by send.", { code: "invalid_args" });
@@ -302,7 +340,7 @@ async function main() {
     if (sub === "list" || sub === "ls") {
       const list = workspaceRegistry.list();
       output(list, values.json, (rows) =>
-        rows.map((r) => `- ${r.id} (draft_wait=${r.supportsDraftWait})`).join("\n")
+        rows.map((r) => `- ${r.id} (draft_wait=${r.supportsDraftWait}, pty_macro=${r.supportsPtyMacro})`).join("\n")
       );
       return;
     }
@@ -577,6 +615,23 @@ async function main() {
   if (codexHook && !values.session && !process.env.HAIL_SESSION_ID && !hookSession &&
       !process.env.CODEX_THREAD_ID && !process.env.CODEX_SESSION_ID) return;
 
+  if (cmd === "schedule" && positionals[1] === "worker") {
+    const res = await runScheduleWorker({
+      homeDir: values.home,
+      hostPid: Number(values["host-pid"]) || 0,
+      hostBirthMs: Number(values["host-birth-ms"]) || 0,
+      once: Boolean(values.once),
+      pollMs: Number(values["poll-ms"]) || 1500,
+      hostCheckMs: Number(values["host-check-ms"]) || 10000,
+      registry,
+      workspaceRegistry,
+    });
+    output(res, values.json, (r) =>
+      `Schedule worker stopped (${r.stopped_reason}): executed=${r.executed} deferred=${r.deferred} failed=${r.failed} cancelled=${r.cancelled}`
+    );
+    return;
+  }
+
   const hostHintDir = path.join(resolveHomeDir(values.home), "hosts");
   const identity = resolveIdentity({
     explicitSession: values.session || hookSession,
@@ -588,7 +643,10 @@ async function main() {
     // bridge 會把真實 host pid 寫在 <home>/hosts/<session>.json（零延遲取代掃程表）
     hostHintDir,
     // 只有會寫入/更新 presence 的指令需要 host pid；send/ask/reply 只需身分名稱。
-    resolvePid: ["register", "status", "watch", "whoami"].includes(cmd) || hookEvent === "SessionStart",
+    resolvePid:
+      ["register", "status", "watch", "whoami"].includes(cmd) ||
+      (cmd === "schedule" && (positionals[1] || "ls") === "add") ||
+      hookEvent === "SessionStart",
     registry,
     workspaceRegistry,
   });
@@ -1058,6 +1116,124 @@ async function main() {
                 .join("\n")
         );
         break;
+      }
+      case "schedule": {
+        const sub = positionals[1] || "ls";
+        if (sub === "add") {
+          if (!values.in && !values.every) {
+            throw new HailError("Specify --in <duration> and/or --every <duration> for hail schedule add.", {
+              code: "invalid_args",
+              retryable: false,
+            });
+          }
+          const delayMs = values.in ? parseDurationMs(values.in) : null;
+          const intervalMs = values.every ? parseDurationMs(values.every) : null;
+          const rawSteps = [...(values.step || []), ...(values.steps || []), ...(values.macro || [])];
+          const requestedMode = String(values.mode || "").trim().toLowerCase();
+          const mode = requestedMode || (rawSteps.length > 0 ? (values.native ? "pi-native" : "pty-macro") : "message");
+
+          let payload;
+          if (mode === "message") {
+            if (rawSteps.length > 0) {
+              throw new HailError("--steps/--macro cannot be used with --mode message.", {
+                code: "invalid_args",
+                retryable: false,
+              });
+            }
+            const text = await readMessageBody(values.file, positionals.slice(2));
+            payload = {
+              to: values.to || identity.session_id,
+              text,
+              delivery_mode: values.delivery || "auto",
+            };
+          } else {
+            const parsedSteps = parseMacroSteps(rawSteps);
+            payload = {
+              steps: parsedSteps,
+              ready_pattern: values["ready-pattern"] || "",
+              step_timeout_ms: values["step-timeout-ms"] ? Number(values["step-timeout-ms"]) : 30000,
+            };
+          }
+
+          const existingSession = getSession(store.db, identity.session_id);
+          const effectiveSession = validateScheduleWorkspace({
+            mode,
+            identity,
+            session: existingSession,
+            workspaceRegistry,
+          });
+          const binding = resolveHostBinding({
+            identity,
+            session: existingSession,
+            explicitHostPid: values["host-pid"],
+            explicitHostBirthMs: values["host-birth-ms"],
+          });
+          const now = Date.now();
+          const nextRunAt = now + (delayMs ?? intervalMs);
+          const created = createSchedule(store.db, {
+            owner_session: identity.session_id,
+            owner_name: existingSession?.name || identity.name,
+            host_pid: binding.hostPid,
+            host_birth_ms: binding.hostBirthMs,
+            room: values.room || existingSession?.room || "global",
+            workspace_type: effectiveSession.workspace_type,
+            workspace_target: effectiveSession.workspace_target,
+            mode,
+            payload,
+            next_run_at: nextRunAt,
+            interval_ms: intervalMs,
+            if_idle: Boolean(values["if-idle"]),
+            created_at: now,
+          });
+
+          let worker = { spawned: false, skipped: true };
+          if (!values["no-worker"]) {
+            worker = ensureScheduleWorker({
+              homeDir: store.homeDir,
+              hostPid: binding.hostPid,
+              hostBirthMs: binding.hostBirthMs,
+              cliBinPath: fileURLToPath(import.meta.url),
+            });
+          }
+
+          output({ schedule: created, host_binding: binding, worker }, values.json, (res) => {
+            const s = res.schedule;
+            const rep = s.interval_ms ? ` every=${s.interval_ms}ms` : "";
+            const ws = s.workspace_type ? ` ws=${s.workspace_type}/${s.workspace_target}` : "";
+            return `Scheduled ${s.schedule_id} [${s.mode}] owner=${s.owner_name} host=${s.host_pid}:${s.host_birth_ms}${rep}${ws} next=${new Date(s.next_run_at).toISOString()}`;
+          });
+          break;
+        }
+        if (sub === "ls" || sub === "list") {
+          const rows = listSchedules(store.db, {
+            ownerSession: values.all ? undefined : values.session || undefined,
+            includeAll: Boolean(values.all),
+          });
+          output(rows, values.json, (list) =>
+            list.length === 0
+              ? "No schedules."
+              : list
+                  .map(
+                    (s) =>
+                      `- ${s.schedule_id} [${s.status}] mode=${s.mode} owner=${s.owner_name || s.owner_session} host=${s.host_pid} runs=${s.run_count}${s.interval_ms ? ` every=${s.interval_ms}ms` : ""} next=${new Date(s.next_run_at).toISOString()}`
+                  )
+                  .join("\n")
+          );
+          break;
+        }
+        if (sub === "rm" || sub === "remove" || sub === "cancel") {
+          const targetId = positionals[2];
+          if (!targetId) {
+            throw new HailError("Usage: hail schedule rm <schedule_id>", { code: "invalid_args", retryable: false });
+          }
+          const cancelled = cancelSchedule(store.db, targetId, { reason: "cancelled_by_cli" });
+          output(cancelled, values.json, (s) => `Cancelled ${s.schedule_id} [${s.status}]`);
+          break;
+        }
+        throw new HailError(`Unknown schedule subcommand: ${sub}. Expected add, ls, rm, or worker.`, {
+          code: "invalid_args",
+          retryable: false,
+        });
       }
       case "hook": {
         if (hookEvent === "SessionEnd") {
