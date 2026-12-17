@@ -2,6 +2,35 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { HailError, isSqliteBusyError as isBusyError } from "./errors.mjs";
+
+const BUSY_TIMEOUT_MS = 5000;
+const WAL_RETRY_MS = 10;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+const isSqliteBusyError = isBusyError;
+
+/**
+ * `PRAGMA journal_mode = WAL` 需要獨佔鎖且不會諮詢 `busy_timeout`。
+ * 多行程同時首次開啟同一個 DB 時，短暫重試等待另一端完成 WAL 切換。
+ */
+function enableWal(db) {
+  const deadline = Date.now() + BUSY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      db.exec("PRAGMA journal_mode = WAL;");
+      return;
+    } catch (error) {
+      if (!isSqliteBusyError(error) || Date.now() >= deadline) {
+        throw error;
+      }
+      sleepSync(WAL_RETRY_MS);
+    }
+  }
+}
 
 export function resolveHomeDir(explicitHome) {
   return path.resolve(explicitHome || process.env.HAIL_HOME || path.join(os.homedir(), ".hail"));
@@ -12,107 +41,246 @@ export function openStore(explicitHome) {
   fs.mkdirSync(homeDir, { recursive: true });
   const dbPath = path.join(homeDir, "hail.db");
   const db = new DatabaseSync(dbPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
-    PRAGMA foreign_keys = ON;
+  // 必須先設 busy_timeout 再切 WAL 與跑 schema migration，降低多 hook 併發開庫失敗。
+  db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+  enableWal(db);
+  db.exec("PRAGMA foreign_keys = ON;");
 
-    CREATE TABLE IF NOT EXISTS sessions (
-      session_id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      harness TEXT NOT NULL,
-      cwd TEXT NOT NULL,
-      room TEXT NOT NULL DEFAULT 'global',
-      status TEXT NOT NULL DEFAULT 'idle',
-      detail TEXT DEFAULT '',
-      pid INTEGER,
-      capabilities_json TEXT NOT NULL DEFAULT '[]',
-      workspace_type TEXT NOT NULL DEFAULT '',
-      workspace_target TEXT NOT NULL DEFAULT '',
-      unread_count INTEGER NOT NULL DEFAULT 0,
-      last_seen_at INTEGER NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_sessions_name ON sessions(name);
-    CREATE INDEX IF NOT EXISTS idx_sessions_room ON sessions(room);
-
-    CREATE TABLE IF NOT EXISTS messages (
-      message_id TEXT PRIMARY KEY,
-      ask_id TEXT,
-      reply_to_id TEXT,
-      from_session TEXT NOT NULL,
-      from_name TEXT NOT NULL,
-      to_session TEXT NOT NULL,
-      to_name TEXT NOT NULL,
-      room TEXT NOT NULL DEFAULT 'global',
-      text TEXT NOT NULL,
-      attachments_json TEXT NOT NULL DEFAULT '[]',
-      expects_reply INTEGER NOT NULL DEFAULT 0,
-      hop_count INTEGER NOT NULL DEFAULT 1,
-      max_hops INTEGER NOT NULL DEFAULT 5,
-      delivery_status TEXT NOT NULL DEFAULT 'sent',
-      created_at INTEGER NOT NULL,
-      read_at INTEGER,
-      replied_at INTEGER
-    );
-
-    CREATE INDEX IF NOT EXISTS idx_messages_to_unread
-      ON messages(to_session, read_at, created_at);
-    CREATE INDEX IF NOT EXISTS idx_messages_ask
-      ON messages(ask_id);
-  `);
+  migrateSchema(db);
 
   return { db, homeDir, dbPath, close: () => db.close() };
 }
 
+export function openReadOnlyStore(explicitHome) {
+  const homeDir = resolveHomeDir(explicitHome);
+  const dbPath = path.join(homeDir, "hail.db");
+  if (!fs.existsSync(dbPath)) {
+    return { db: null, homeDir, dbPath, exists: false, close: () => {} };
+  }
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS};`);
+  return { db, homeDir, dbPath, exists: true, close: () => db.close() };
+}
+
+/**
+ * 將建表、舊欄位加法 migration 與別名去重統一收進單一 `BEGIN IMMEDIATE` 交易，
+ * 避免多行程同時冷啟動或升級舊庫時互相踩踏 `ALTER TABLE` / 建索引。
+ */
+function migrateSchema(db) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS sessions (
+        session_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        name_base TEXT NOT NULL DEFAULT '',
+        name_key TEXT NOT NULL DEFAULT '',
+        harness TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        room TEXT NOT NULL DEFAULT 'global',
+        status TEXT NOT NULL DEFAULT 'idle',
+        detail TEXT DEFAULT '',
+        pid INTEGER,
+        capabilities_json TEXT NOT NULL DEFAULT '[]',
+        workspace_type TEXT NOT NULL DEFAULT '',
+        workspace_target TEXT NOT NULL DEFAULT '',
+        id_source TEXT NOT NULL DEFAULT '',
+        pid_source TEXT NOT NULL DEFAULT '',
+        name_is_default INTEGER NOT NULL DEFAULT 1,
+        unread_count INTEGER NOT NULL DEFAULT 0,
+        last_seen_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sessions_name ON sessions(name);
+      CREATE INDEX IF NOT EXISTS idx_sessions_room ON sessions(room);
+
+      CREATE TABLE IF NOT EXISTS messages (
+        message_id TEXT PRIMARY KEY,
+        ask_id TEXT,
+        reply_to_id TEXT,
+        from_session TEXT NOT NULL,
+        from_name TEXT NOT NULL,
+        to_session TEXT NOT NULL,
+        to_name TEXT NOT NULL,
+        room TEXT NOT NULL DEFAULT 'global',
+        text TEXT NOT NULL,
+        attachments_json TEXT NOT NULL DEFAULT '[]',
+        expects_reply INTEGER NOT NULL DEFAULT 0,
+        hop_count INTEGER NOT NULL DEFAULT 1,
+        max_hops INTEGER NOT NULL DEFAULT 5,
+        delivery_status TEXT NOT NULL DEFAULT 'sent',
+        envelope_mode TEXT NOT NULL DEFAULT 'inline',
+        receipt_detail TEXT NOT NULL DEFAULT '',
+        broadcast_id TEXT,
+        is_broadcast INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        accepted_at INTEGER,
+        fetched_at INTEGER,
+        read_at INTEGER,
+        replied_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_messages_to_unread
+        ON messages(to_session, read_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_messages_ask
+        ON messages(ask_id);
+      CREATE TABLE IF NOT EXISTS broadcast_suppressions (
+        broadcast_id TEXT NOT NULL,
+        recipient_session TEXT NOT NULL,
+        sender_session TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        reply_used_at INTEGER,
+        PRIMARY KEY (broadcast_id, recipient_session),
+        FOREIGN KEY (message_id) REFERENCES messages(message_id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_broadcast_suppression_route
+        ON broadcast_suppressions(recipient_session, sender_session, reply_used_at);
+    `);
+
+    const existing = new Set(db.prepare("PRAGMA table_info(sessions)").all().map((c) => c.name));
+    const additions = [
+      ["id_source", "id_source TEXT NOT NULL DEFAULT ''"],
+      ["pid_source", "pid_source TEXT NOT NULL DEFAULT ''"],
+      // 既有 row 的 name 都是當時算出來的值，視為預設別名。
+      ["name_is_default", "name_is_default INTEGER NOT NULL DEFAULT 1"],
+      ["name_base", "name_base TEXT NOT NULL DEFAULT ''"],
+      ["name_key", "name_key TEXT NOT NULL DEFAULT ''"],
+    ];
+    for (const [column, ddl] of additions) {
+      if (!existing.has(column)) db.exec(`ALTER TABLE sessions ADD COLUMN ${ddl}`);
+    }
+
+    const messageColumns = new Set(db.prepare("PRAGMA table_info(messages)").all().map((c) => c.name));
+    if (!messageColumns.has("broadcast_id")) db.exec("ALTER TABLE messages ADD COLUMN broadcast_id TEXT");
+    if (!messageColumns.has("is_broadcast")) db.exec("ALTER TABLE messages ADD COLUMN is_broadcast INTEGER NOT NULL DEFAULT 0");
+    if (!messageColumns.has("envelope_mode")) db.exec("ALTER TABLE messages ADD COLUMN envelope_mode TEXT NOT NULL DEFAULT 'inline'");
+    if (!messageColumns.has("receipt_detail")) db.exec("ALTER TABLE messages ADD COLUMN receipt_detail TEXT NOT NULL DEFAULT ''");
+    if (!messageColumns.has("accepted_at")) db.exec("ALTER TABLE messages ADD COLUMN accepted_at INTEGER");
+    if (!messageColumns.has("fetched_at")) db.exec("ALTER TABLE messages ADD COLUMN fetched_at INTEGER");
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_broadcast_recipient
+      ON messages(broadcast_id, to_session) WHERE broadcast_id IS NOT NULL`);
+
+    const used = new Set();
+    const rows = db.prepare("SELECT session_id, name, name_base FROM sessions ORDER BY created_at, session_id").all();
+    const reserved = new Set(rows.map((row) => normalizeName(row.name)));
+    const update = db.prepare("UPDATE sessions SET name = ?, name_base = ?, name_key = ? WHERE session_id = ?");
+    for (const row of rows) {
+      const base = row.name_base || row.name;
+      let alias = row.name;
+      let key = normalizeName(alias);
+      if (used.has(key)) {
+        let suffix = 2;
+        do {
+          alias = `${base}-${suffix++}`;
+          key = normalizeName(alias);
+        } while (used.has(key) || (reserved.has(key) && key !== normalizeName(row.name)));
+      }
+      used.add(key);
+      update.run(alias, base, key, row.session_id);
+    }
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_name_key ON sessions(name_key)");
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 export function upsertSession(db, session) {
   const now = Date.now();
-  const stmt = db.prepare(`
-    INSERT INTO sessions (
-      session_id, name, harness, cwd, room, status, detail, pid, capabilities_json,
-      workspace_type, workspace_target, unread_count, last_seen_at, created_at
-    ) VALUES (
-      @session_id, @name, @harness, @cwd, @room, @status, @detail, @pid, @capabilities_json,
-      @workspace_type, @workspace_target, @unread_count, @now, @now
-    )
-    ON CONFLICT(session_id) DO UPDATE SET
-      name = excluded.name,
-      harness = excluded.harness,
-      cwd = excluded.cwd,
-      room = excluded.room,
-      status = excluded.status,
-      detail = excluded.detail,
-      pid = excluded.pid,
-      capabilities_json = excluded.capabilities_json,
-      workspace_type = CASE WHEN excluded.workspace_type != '' THEN excluded.workspace_type ELSE sessions.workspace_type END,
-      workspace_target = CASE WHEN excluded.workspace_target != '' THEN excluded.workspace_target ELSE sessions.workspace_target END,
-      last_seen_at = excluded.last_seen_at
-  `);
-  stmt.run({
-    session_id: session.session_id,
-    name: session.name,
-    harness: session.harness,
-    cwd: session.cwd,
-    room: session.room || "global",
-    status: session.status || "idle",
-    detail: session.detail || "",
-    pid: session.pid ?? process.pid,
-    capabilities_json: JSON.stringify(session.capabilities || []),
-    workspace_type: session.workspace_type || "",
-    workspace_target: session.workspace_target || "",
-    unread_count: session.unread_count ?? 0,
-    now,
-  });
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const existing = db.prepare("SELECT * FROM sessions WHERE session_id = ?").get(session.session_id);
+    const requestedDefault = Boolean(session.name_is_default);
+    const keepPinned = existing && existing.name_is_default === 0 && requestedDefault && !session.reset_name;
+    const isDefault = session.reset_name ? true : keepPinned ? false : requestedDefault;
+    const requestedBase = keepPinned ? existing.name_base || existing.name : session.name_base || session.name;
+    const sameBase = existing && existing.name_base === requestedBase && !session.reset_name;
+    const alias = sameBase
+      ? existing.name
+      : allocateSessionName(db, requestedBase, session.session_id);
+    const stmt = db.prepare(`
+      INSERT INTO sessions (
+        session_id, name, name_base, name_key, harness, cwd, room, status, detail, pid, capabilities_json,
+        workspace_type, workspace_target, id_source, pid_source, name_is_default,
+        unread_count, last_seen_at, created_at
+      ) VALUES (
+        @session_id, @name, @name_base, @name_key, @harness, @cwd, @room, @status, @detail, @pid, @capabilities_json,
+        @workspace_type, @workspace_target, @id_source, @pid_source, @name_is_default,
+        @unread_count, @now, @now
+      )
+      ON CONFLICT(session_id) DO UPDATE SET
+        name = excluded.name,
+        name_base = excluded.name_base,
+        name_key = excluded.name_key,
+        name_is_default = excluded.name_is_default,
+        harness = excluded.harness,
+        cwd = excluded.cwd,
+        room = excluded.room,
+        status = excluded.status,
+        detail = excluded.detail,
+        pid = excluded.pid,
+        capabilities_json = excluded.capabilities_json,
+        workspace_type = CASE WHEN excluded.workspace_type != '' THEN excluded.workspace_type ELSE sessions.workspace_type END,
+        workspace_target = CASE WHEN excluded.workspace_target != '' THEN excluded.workspace_target ELSE sessions.workspace_target END,
+        id_source = CASE WHEN excluded.id_source != '' THEN excluded.id_source ELSE sessions.id_source END,
+        pid_source = CASE WHEN excluded.pid_source != '' THEN excluded.pid_source ELSE sessions.pid_source END,
+        last_seen_at = excluded.last_seen_at
+    `);
+    stmt.run({
+      session_id: session.session_id,
+      name: alias,
+      name_base: requestedBase,
+      name_key: normalizeName(alias),
+      name_is_default: isDefault ? 1 : 0,
+      harness: session.harness,
+      cwd: session.cwd,
+      room: session.room || "global",
+      status: session.status || "idle",
+      detail: session.detail || "",
+      pid: session.pid ?? process.pid,
+      capabilities_json: JSON.stringify(session.capabilities || []),
+      workspace_type: session.workspace_type || "",
+      workspace_target: session.workspace_target || "",
+      id_source: session.id_source || "",
+      pid_source: session.pid_source || "",
+      unread_count: session.unread_count ?? 0,
+      now,
+    });
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
   return getSession(db, session.session_id);
 }
 
+function normalizeName(name) {
+  return String(name || "").normalize("NFKC").toLowerCase();
+}
+
+function allocateSessionName(db, base, sessionId = "") {
+  const isTaken = db.prepare("SELECT 1 FROM sessions WHERE name_key = ? AND session_id != ? LIMIT 1");
+  const normalizedBase = normalizeName(base);
+  if (!isTaken.get(normalizedBase, sessionId)) return base;
+  let suffix = 2;
+  let candidate;
+  do {
+    candidate = `${base}-${suffix++}`;
+  } while (isTaken.get(normalizeName(candidate), sessionId));
+  return candidate;
+}
+
+/*
+ * The name key is globally unique, including offline rows. This keeps a stable
+ * alias from silently changing which historical session it addresses.
+ */
 export function getSession(db, sessionIdOrName) {
   const byId = db.prepare("SELECT * FROM sessions WHERE session_id = ?").get(sessionIdOrName);
   if (byId) return hydrateSession(byId);
-  const byName = db
-    .prepare("SELECT * FROM sessions WHERE name = ? ORDER BY last_seen_at DESC LIMIT 1")
-    .get(sessionIdOrName);
+  const byName = db.prepare("SELECT * FROM sessions WHERE name_key = ?").get(normalizeName(sessionIdOrName));
   return byName ? hydrateSession(byName) : null;
 }
 
@@ -127,7 +295,35 @@ export function isPidAlive(pid) {
   }
 }
 
-export function listSessions(db, { room, includeAll = false, staleMs = 24 * 60 * 60 * 1000 } = {}) {
+export function evaluateSessionLiveness(session, { now = Date.now(), onlineTtlMs = 90 * 1000 } = {}) {
+  if (!session) return { live: false, source: "offline", reason: "missing" };
+  if (session.status === "offline") return { live: false, source: "offline", reason: "offline" };
+  if (session.harness === "remote" || !session.pid || session.pid <= 0) {
+    return {
+      live: true,
+      source: session.harness === "remote" ? "remote" : "ttl",
+      reason: session.harness === "remote" ? "remote" : "virtual",
+    };
+  }
+  const pidTrusted =
+    !session.pid_source ||
+    ["flag:", "ancestor:", "host-file:", "env:"].some((prefix) => session.pid_source.startsWith(prefix));
+  if (pidTrusted) {
+    return isPidAlive(session.pid)
+      ? { live: true, source: "pid", reason: "pid_alive" }
+      : { live: false, source: "offline", reason: "pid_dead" };
+  }
+  return now - session.last_seen_at <= onlineTtlMs
+    ? { live: true, source: "ttl", reason: "heartbeat_ttl" }
+    : { live: false, source: "offline", reason: "ttl_expired" };
+}
+
+export function listSessions(db, {
+  room,
+  includeAll = false,
+  staleMs = 24 * 60 * 60 * 1000,
+  onlineTtlMs = 90 * 1000,
+} = {}) {
   const cutoff = Date.now() - staleMs;
   const rows = room
     ? db
@@ -135,23 +331,76 @@ export function listSessions(db, { room, includeAll = false, staleMs = 24 * 60 *
         .all(room, cutoff)
     : db.prepare("SELECT * FROM sessions WHERE last_seen_at >= ? ORDER BY last_seen_at DESC").all(cutoff);
 
-  const hydrated = rows.map(hydrateSession);
-  if (includeAll) return hydrated;
-
+  const now = Date.now();
   const markOffline = db.prepare("UPDATE sessions SET status = 'offline' WHERE session_id = ?");
-  return hydrated.filter((s) => {
-    if (s.status === "offline") return false;
-    // Remote or explicit virtual sessions (pid <= 0 or harness === 'remote') are not checked against local PIDs
-    if (s.harness === "remote" || !s.pid || s.pid <= 0) return true;
-    if (isPidAlive(s.pid)) return true;
-    markOffline.run(s.session_id);
-    return false;
-  });
+  const result = [];
+  for (const row of rows) {
+    const s = hydrateSession(row);
+    const check = evaluateSessionLiveness(s, { now, onlineTtlMs });
+    if (!check.live && s.status !== "offline") {
+      markOffline.run(s.session_id);
+      s.status = "offline";
+    }
+    if (!includeAll && !check.live) continue;
+    result.push({
+      ...s,
+      name_base: s.name_base || s.name,
+      alive: check.live,
+      liveness_source: check.source,
+    });
+  }
+  return result;
 }
 
 export function unregisterSession(db, sessionId) {
   const info = db.prepare("UPDATE sessions SET status = 'offline' WHERE session_id = ?").run(sessionId);
   return info.changes > 0;
+}
+
+export function deleteSession(db, sessionId) {
+  const info = db.prepare("DELETE FROM sessions WHERE session_id = ?").run(sessionId);
+  return info.changes > 0;
+}
+
+/**
+ * 為既有 row 換成稳定的 session_id（例如舊 bridge 註冊的 `pi-<pid>` → `PI_SESSION_ID`），
+ * 同時改寫 messages 的 from/to 參照，避免未讀訊息變成孤兒。
+ * 若目標 id 已存在則不做任何事（不覆蓋現有身分）。
+ */
+export function migrateSessionId(db, fromId, toId) {
+  if (!fromId || !toId || fromId === toId) return false;
+  const source = db.prepare("SELECT session_id FROM sessions WHERE session_id = ?").get(fromId);
+  if (!source) return false;
+  if (db.prepare("SELECT session_id FROM sessions WHERE session_id = ?").get(toId)) return false;
+
+  db.exec("BEGIN");
+  try {
+    db.prepare("UPDATE sessions SET session_id = ? WHERE session_id = ?").run(toId, fromId);
+    db.prepare("UPDATE messages SET from_session = ? WHERE from_session = ?").run(toId, fromId);
+    db.prepare("UPDATE messages SET to_session = ? WHERE to_session = ?").run(toId, fromId);
+    db.exec("COMMIT");
+    return true;
+  } catch {
+    db.exec("ROLLBACK");
+    return false;
+  }
+}
+
+/** 設定別名；isDefault=true 表示重新交給預設別名（tab 名 / <folder>-<pid>）跟隨。 */
+export function setSessionName(db, sessionId, name, isDefault) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = db.prepare("SELECT * FROM sessions WHERE session_id = ?").get(sessionId);
+    if (!row) { db.exec("COMMIT"); return null; }
+    const alias = allocateSessionName(db, name, sessionId);
+    db.prepare("UPDATE sessions SET name = ?, name_base = ?, name_key = ?, name_is_default = ? WHERE session_id = ?")
+      .run(alias, name, normalizeName(alias), isDefault ? 1 : 0, sessionId);
+    db.exec("COMMIT");
+    return getSession(db, sessionId);
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function updateSessionStatus(db, sessionId, status, detail = "") {
@@ -169,10 +418,12 @@ export function insertMessage(db, msg) {
   const stmt = db.prepare(`
     INSERT INTO messages (
       message_id, ask_id, reply_to_id, from_session, from_name, to_session, to_name,
-      room, text, attachments_json, expects_reply, hop_count, max_hops, delivery_status, created_at
+      room, text, attachments_json, expects_reply, hop_count, max_hops, delivery_status,
+      envelope_mode, receipt_detail, broadcast_id, is_broadcast, created_at, accepted_at, fetched_at
     ) VALUES (
       @message_id, @ask_id, @reply_to_id, @from_session, @from_name, @to_session, @to_name,
-      @room, @text, @attachments_json, @expects_reply, @hop_count, @max_hops, @delivery_status, @created_at
+      @room, @text, @attachments_json, @expects_reply, @hop_count, @max_hops, @delivery_status,
+      @envelope_mode, @receipt_detail, @broadcast_id, @is_broadcast, @created_at, @accepted_at, @fetched_at
     )
   `);
   stmt.run({
@@ -190,49 +441,261 @@ export function insertMessage(db, msg) {
     hop_count: msg.hop_count ?? 1,
     max_hops: msg.max_hops ?? 5,
     delivery_status: msg.delivery_status || "sent",
+    envelope_mode: msg.envelope_mode || "inline",
+    receipt_detail: msg.receipt_detail || "",
+    broadcast_id: msg.broadcast_id ?? null,
+    is_broadcast: msg.is_broadcast ? 1 : 0,
     created_at: msg.created_at ?? Date.now(),
+    accepted_at: msg.accepted_at ?? null,
+    fetched_at: msg.fetched_at ?? null,
   });
   return getMessage(db, msg.message_id);
 }
 
-export function getMessage(db, idOrAsk) {
-  const row = db
-    .prepare("SELECT * FROM messages WHERE message_id = ? OR ask_id = ? ORDER BY created_at DESC LIMIT 1")
-    .get(idOrAsk, idOrAsk);
-  return row ? hydrateMessage(row) : null;
+function escapeLikePrefix(prefix) {
+  return String(prefix).replace(/[\\%_]/g, "\\$&");
 }
 
-export function updateDeliveryStatus(db, messageId, status) {
-  db.prepare("UPDATE messages SET delivery_status = ? WHERE message_id = ?").run(status, messageId);
+export function getMessage(db, idOrAsk) {
+  if (!idOrAsk) return null;
+  const exact = db
+    .prepare("SELECT * FROM messages WHERE message_id = ? LIMIT 1")
+    .get(idOrAsk);
+  if (exact) return hydrateMessage(exact);
+  const byAsk = db
+    .prepare("SELECT * FROM messages WHERE ask_id = ? ORDER BY created_at ASC LIMIT 1")
+    .get(idOrAsk);
+  if (byAsk) return hydrateMessage(byAsk);
+  return null;
+}
+
+export function resolveMessageByPrefix(db, idOrPrefix) {
+  if (!idOrPrefix) {
+    throw new HailError("Message ID is required.", { code: "invalid_args", retryable: false });
+  }
+  const exact = db.prepare("SELECT * FROM messages WHERE message_id = ? LIMIT 1").get(idOrPrefix);
+  if (exact) return hydrateMessage(exact);
+
+  const byAsk = db.prepare("SELECT * FROM messages WHERE ask_id = ? ORDER BY created_at ASC").all(idOrPrefix);
+  if (byAsk.length === 1) return hydrateMessage(byAsk[0]);
+  if (byAsk.length > 1) {
+    throw new HailError(`Ambiguous ask ID ${idOrPrefix}; matches ${byAsk.length} messages.`, {
+      code: "ambiguous_id",
+      retryable: false,
+      details: { matches: byAsk.map((m) => m.message_id) },
+    });
+  }
+
+  const pattern = `${escapeLikePrefix(idOrPrefix)}%`;
+  const prefixMatches = db
+    .prepare("SELECT * FROM messages WHERE message_id LIKE ? ESCAPE '\\' ORDER BY created_at ASC LIMIT 10")
+    .all(pattern);
+  if (prefixMatches.length === 1) return hydrateMessage(prefixMatches[0]);
+  if (prefixMatches.length > 1) {
+    throw new HailError(`Ambiguous message ID prefix ${idOrPrefix}; matches ${prefixMatches.length} messages.`, {
+      code: "ambiguous_id",
+      retryable: false,
+      details: { matches: prefixMatches.map((m) => m.message_id) },
+    });
+  }
+  throw new HailError(`Message not found: ${idOrPrefix}`, { code: "message_not_found", retryable: false });
+}
+
+export function formatMessageReceipt(msg) {
+  if (!msg) return null;
+  return {
+    message_id: msg.message_id,
+    ask_id: msg.ask_id ?? null,
+    reply_to_id: msg.reply_to_id ?? null,
+    broadcast_id: msg.broadcast_id ?? null,
+    from_session: msg.from_session,
+    from_name: msg.from_name,
+    to_session: msg.to_session,
+    to_name: msg.to_name,
+    room: msg.room,
+    envelope_mode: msg.envelope_mode || "inline",
+    delivery_status: msg.delivery_status,
+    expects_reply: Boolean(msg.expects_reply),
+    created_at: msg.created_at ?? null,
+    accepted_at: msg.accepted_at ?? null,
+    fetched_at: msg.fetched_at ?? null,
+    read_at: msg.read_at ?? null,
+    replied_at: msg.replied_at ?? null,
+    receipt_detail: msg.receipt_detail || "",
+  };
+}
+
+export function getReceiptById(db, idOrPrefix) {
+  if (!idOrPrefix) {
+    throw new HailError("Message or broadcast ID is required.", { code: "invalid_args", retryable: false });
+  }
+  const exactMsg = db.prepare("SELECT * FROM messages WHERE message_id = ? LIMIT 1").get(idOrPrefix);
+  if (exactMsg) return { kind: "message", receipt: formatMessageReceipt(hydrateMessage(exactMsg)) };
+
+  const broadcastRows = db
+    .prepare("SELECT * FROM messages WHERE broadcast_id = ? ORDER BY created_at ASC")
+    .all(idOrPrefix);
+  if (broadcastRows.length > 0) {
+    const receipts = broadcastRows.map((row) => formatMessageReceipt(hydrateMessage(row)));
+    const statusCounts = {};
+    for (const r of receipts) {
+      statusCounts[r.delivery_status] = (statusCounts[r.delivery_status] || 0) + 1;
+    }
+    return {
+      kind: "broadcast",
+      broadcast_id: idOrPrefix,
+      from_session: receipts[0].from_session,
+      from_name: receipts[0].from_name,
+      room: receipts[0].room,
+      created_at: receipts[0].created_at,
+      total: receipts.length,
+      status_counts: statusCounts,
+      recipients: receipts,
+    };
+  }
+
+  const byAsk = db.prepare("SELECT * FROM messages WHERE ask_id = ? ORDER BY created_at ASC LIMIT 1").get(idOrPrefix);
+  if (byAsk) return { kind: "message", receipt: formatMessageReceipt(hydrateMessage(byAsk)) };
+
+  const pattern = `${escapeLikePrefix(idOrPrefix)}%`;
+  const msgMatches = db
+    .prepare("SELECT * FROM messages WHERE message_id LIKE ? ESCAPE '\\' ORDER BY created_at ASC LIMIT 10")
+    .all(pattern);
+  if (msgMatches.length === 1) {
+    return { kind: "message", receipt: formatMessageReceipt(hydrateMessage(msgMatches[0])) };
+  }
+  if (msgMatches.length > 1) {
+    throw new HailError(`Ambiguous message ID prefix ${idOrPrefix}.`, {
+      code: "ambiguous_id",
+      retryable: false,
+      details: { matches: msgMatches.map((m) => m.message_id) },
+    });
+  }
+  throw new HailError(`Message or broadcast not found: ${idOrPrefix}`, {
+    code: "message_not_found",
+    retryable: false,
+  });
+}
+
+export function addBroadcastSuppression(db, { broadcastId, recipientSession, senderSession, messageId }) {
+  db.prepare(`INSERT OR IGNORE INTO broadcast_suppressions
+    (broadcast_id, recipient_session, sender_session, message_id, created_at)
+    VALUES (?, ?, ?, ?, ?)`).run(broadcastId, recipientSession, senderSession, messageId, Date.now());
+}
+
+export function getBroadcastSuppression(db, recipientSession, senderSession) {
+  return db.prepare(`SELECT * FROM broadcast_suppressions
+    WHERE recipient_session = ? AND sender_session = ? AND reply_used_at IS NULL
+    ORDER BY created_at DESC LIMIT 1`).get(recipientSession, senderSession) || null;
+}
+
+export function getPendingBroadcastSuppressionsForRecipient(db, recipientSession) {
+  return db.prepare(`SELECT * FROM broadcast_suppressions
+    WHERE recipient_session = ? AND reply_used_at IS NULL`).all(recipientSession);
+}
+
+export function consumeBroadcastSuppression(db, broadcastId, recipientSession, senderSession) {
+  return db.prepare(`UPDATE broadcast_suppressions SET reply_used_at = ?
+    WHERE broadcast_id = ? AND recipient_session = ? AND sender_session = ? AND reply_used_at IS NULL`)
+    .run(Date.now(), broadcastId, recipientSession, senderSession).changes > 0;
+}
+
+export function updateDeliveryStatus(db, messageId, status, { receiptDetail, envelopeMode, acceptedAt, fetchedAt } = {}) {
+  const sets = ["delivery_status = ?"];
+  const params = [status];
+  if (receiptDetail !== undefined) {
+    sets.push("receipt_detail = ?");
+    params.push(String(receiptDetail || ""));
+  }
+  if (envelopeMode !== undefined) {
+    sets.push("envelope_mode = ?");
+    params.push(envelopeMode);
+  }
+  if (acceptedAt !== undefined) {
+    sets.push("accepted_at = COALESCE(accepted_at, ?)");
+    params.push(acceptedAt);
+  }
+  if (fetchedAt !== undefined) {
+    sets.push("fetched_at = COALESCE(fetched_at, ?)");
+    params.push(fetchedAt);
+  }
+  params.push(messageId);
+  db.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE message_id = ?`).run(...params);
+}
+
+export function markMessageRead(db, messageId, { asAgentFetch = false } = {}) {
+  const message = db.prepare("SELECT to_session, to_name, envelope_mode, delivery_status FROM messages WHERE message_id = ?").get(messageId);
+  if (!message) return false;
+  const now = Date.now();
+  const nextStatus = asAgentFetch || message.envelope_mode === "pointer" || message.delivery_status === "accepted_by_transport"
+    ? "fetched_by_agent"
+    : "read";
+  const updated = db.prepare(`
+    UPDATE messages
+    SET read_at = COALESCE(read_at, ?),
+        fetched_at = COALESCE(fetched_at, ?),
+        delivery_status = CASE
+          WHEN delivery_status IN ('sent','queued','woken','dispatching','accepted_by_transport','read') THEN ?
+          ELSE delivery_status
+        END
+    WHERE message_id = ? AND (read_at IS NULL OR fetched_at IS NULL)
+  `).run(now, now, nextStatus, messageId).changes > 0;
+  if (updated && message.to_session) {
+    setSessionUnreadCount(
+      db,
+      message.to_session,
+      countUnread(db, { sessionId: message.to_session, name: message.to_name })
+    );
+  }
+  return updated;
 }
 
 export function getUnreadMessages(db, { sessionId, name, markRead = false } = {}) {
   const rows = db
     .prepare(
       `SELECT * FROM messages
-       WHERE read_at IS NULL AND (to_session = ? OR to_name = ?)
+       WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR to_name = ?)
        ORDER BY created_at ASC`
     )
     .all(sessionId, name || sessionId);
-  const hydrated = rows.map(hydrateMessage);
-  if (markRead && hydrated.length > 0) {
-    const now = Date.now();
-    const upd = db.prepare(
-      "UPDATE messages SET read_at = ?, delivery_status = CASE WHEN delivery_status IN ('sent','queued','woken') THEN 'read' ELSE delivery_status END WHERE message_id = ?"
-    );
-    for (const m of hydrated) {
-      upd.run(now, m.message_id);
-      m.read_at = now;
-    }
+  if (!markRead) return rows.map(hydrateMessage);
+
+  const now = Date.now();
+  const mark = db.prepare(`
+    UPDATE messages
+    SET read_at = ?,
+        fetched_at = COALESCE(fetched_at, ?),
+        delivery_status = CASE
+          WHEN delivery_status = 'accepted_by_transport' OR envelope_mode = 'pointer' THEN 'fetched_by_agent'
+          WHEN delivery_status IN ('sent','queued','woken','dispatching') THEN 'read'
+          ELSE delivery_status
+        END
+    WHERE message_id = ? AND read_at IS NULL
+  `);
+  const messages = rows
+    .filter((row) => mark.run(now, now, row.message_id).changes > 0)
+    .map((row) => hydrateMessage({
+      ...row,
+      read_at: now,
+      fetched_at: row.fetched_at ?? now,
+      delivery_status:
+        row.delivery_status === "accepted_by_transport" || row.envelope_mode === "pointer"
+          ? "fetched_by_agent"
+          : ["sent", "queued", "woken", "dispatching"].includes(row.delivery_status)
+            ? "read"
+            : row.delivery_status,
+    }));
+  if (sessionId) {
+    setSessionUnreadCount(db, sessionId, countUnread(db, { sessionId, name }));
   }
-  return hydrated;
+  return messages;
 }
 
 export function countUnread(db, { sessionId, name } = {}) {
   const row = db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM messages
-       WHERE read_at IS NULL AND (to_session = ? OR to_name = ?)`
+       WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR to_name = ?)`
     )
     .get(sessionId, name || sessionId);
   return row ? Number(row.cnt) : 0;
@@ -263,6 +726,7 @@ function hydrateSession(row) {
   return {
     ...row,
     capabilities: safeJsonParse(row.capabilities_json, []),
+    name_is_default: row.name_is_default === undefined ? true : Boolean(row.name_is_default),
   };
 }
 
