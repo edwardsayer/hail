@@ -24,11 +24,11 @@ history:
 # Stage: webui.local-dashboard-mvp — 本機唯讀 WebUI Server（`hail ui`）與即時監控
 
 ## 1. 現況摘要
-- 進度：完成 4；移交 0（工項均已實作，待盲審與主線整合）
-- 當前焦點：唯讀 `hail ui`（API/SSE/三視圖/測試）已實作；待同步 master → 盲審 → 申請序列化 merge 時段 → finalize
-- 阻塞：無（合併主線需向 hail-main 取得序列化時段；push/tag/release 為保留關卡）
-- 下一步：同步最新 master、派盲審 reviewer、完成 drift_clean 並向 hail-main 申請合併時段
-- 最後更新：2026-12-17（R1）
+- 進度：完成 4；移交 0（實作、測試、三輪盲審 PASS、drift 核對完成）
+- 當前焦點：待 hail-main 授予序列化 master 合併時段（目前 hail-cloudbots 持有）；合入後 finalize
+- 阻塞：等待 merge slot（合併主線序列化；push/tag/release 為保留關卡）
+- 下一步：取得時段後 `git merge --no-ff feat/webui` 合入 master、跑全量測試、finalize 歸檔；再啟動 `webui.federated-topology-monitor`
+- 最後更新：2026-12-17（R3）
 
 ## 2. 目標與範圍
 將確認通過的原型落地為內建 CLI 子指令 `hail ui [--port <n>] [--host 127.0.0.1] [--open]`：
@@ -89,3 +89,21 @@ history:
 - Spec：已同步（specs/webui.dashboard.md — exit code 2、limit clamp、queued.at、405/421 JSON 信封、sources 誠實度）
 - 續接：dev/planning/STAGE-webui.local-dashboard-mvp.md#5-輪次記錄；修正後待複審（或記錄 PASS）→ 記審查行／漂移清單 → 申請 hail-main 序列化合併時段
 - 下一步：把 R2 修正提交，複審盲審 finding 修正；確認 `審查：PASS｜report: dev/tests/webui/local-dashboard-mvp-R1/review.md` 與 `漂移清單` 後向 hail-main 申請序列化 master 合併時段，合入後跑全量測試並 finalize
+
+### R3（2026-12-17）：三輪盲審收斂（PASS）與漂移核對
+- 授權依據：同 R1（使用者 2026-12-17 17:24 指令「WebUI Prototype v2 檢視鎖定 -- 核准, 核准啟動 webui.local-dashboard-mvp」）；限制同 R1。
+- 做了什麼：初審（rev `e24f7ce`，PASS-with-risk，2 P1＋10 P2）後修正 P1-1／P1-2 與多項 P2（`505f82f`）；二審指出 P2-5 machines source 殘餘、P2-6 Host 前綴比對未實際生效、缺 ping 斷言，再修（`641d925`）：`topology.sources.machines` 改依 `remoteHosts.length > 0 ? "ok" : "empty"`、`loopbackHost()` 改嚴格正規式且帶埠須等於實際監聽埠、新增 `pingIntervalMs` 選項與 SSE ping 斷言測試；三審（rev `641d925`）確認 **PASS**（0 P0／0 P1／0 新 finding）。報告版本：`review.md`（最終 PASS）、`review-round1.md`、`review-round2.md`。規格同步 Host 正規式與 Node parser 可能回 400 註記。
+- 回合結果：product
+- 回合出口：continue
+- 審查：PASS｜report: tests/webui/local-dashboard-mvp-R1/review.md
+- 漂移清單：dev/tests/webui/local-dashboard-mvp-R1/review-round1.md §3 — 必要差異：`queued_at_relay` token／timeline／meta、全文改按需 `fetch(?include=body)`、pi bridge 版本未知文案、`.boot-screen` 載入態、title/icon、移除原型限定情境切換；全部源自 spec §3.4／§7／§6.0，無未授權 UX 變更
+- 核准證據：drift｜rev: 641d9259bbf4a23f9c9af834f9a40cdfbd4e8203｜ref: 審查報告 §3 逐項判定皆屬規格要求（queued_at_relay 值域、原型限定移除、載入態、版本未知文案）；無未授權可見行為變更
+- 證據：command: `node --test test/webui.test.mjs` → PASS (10/10)
+- 證據：command: `node --test test/*.test.mjs` → PASS (117/117, 16 files)
+- 證據：report: dev/tests/webui/local-dashboard-mvp-R1/review.md（gate-verdict PASS｜rev 641d9259bbf4a23f9c9af834f9a40cdfbd4e8203）
+- 證據：diff: repo=hail-wt-webui branch=feat/webui base=32e73c1 head=641d925 (src/webui, bin/hail.mjs ui, test/webui.test.mjs, dev/specs/webui.dashboard.md, dev/tests/webui/local-dashboard-mvp-R1/*)
+- Spec：已同步（specs/webui.dashboard.md — Host 白名單正規式、machines source、exit code 2、limit clamp、timeline queued.at、405/421 JSON 信封）
+- 續接：dev/planning/STAGE-webui.local-dashboard-mvp.md#5-輪次記錄；待 hail-main 授予序列化 master 合併時段，合入後跑全量測試並完成 finalize（末輪／status=done／歸檔／TRACK／commit）
+- 下一步：向 hail-main 申請序列化 master 合併時段（目前 hail-cloudbots 持有）；取得時段後以 `git merge --no-ff feat/webui` 合入 `D:\GitDev\hail`（不得觸碰未追蹤 MASTER-ledger.md 與 dev/archive/ledgers/），驗證後 finalize 並歸檔；完成後接續已授權的 `webui.federated-topology-monitor`
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
