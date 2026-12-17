@@ -87,4 +87,5 @@
   - Wave 4 出站 Webhook Bot 介接（2026-12-17）：新增 `webhook` Harness Adapter（`~/.hail/webhooks.json` 節點設定、`hail webhook add|ls|rm|serve`）、HMAC-SHA256 出站簽章與 `accepted_by_transport`／`failed` 回條映射，以及可嵌入選配 Local Gateway 的 loopback callback 端點（HMAC 驗簽、`ask_id` 對帳、Pointer Envelope 門鈴與 hop Loop Guard）；PoC-1 以模擬 HTTP Webhook Bot 完成 `hail ask` → 簽章 POST → 簽章 callback → 喚醒原發訊視窗的閉環。
   - Wave 3 Router 安全治理與 Trace 不變性驗證（2026-12-17）：新增 `src/policy.mjs` 與 `room_acl` 實作預設 Room 隔離（`--cross-room`）、`--role writer` 唯寫角色、DIFC `taint_labels` 防 `@all` 外洩（`ifc_flow_blocked`／`--allow-ifc-override`）與父子委託約束（`--parent`／`--allow-rooms`／`--max-hops`／`--no-peek`），並以隨機交錯狀態機 Trace 測試驗證全系統不變性。
   - Wave 2 無全域 Daemon 排程回呼與多步控制宏（2026-12-17）：在不引入全域常駐 Daemon 的原則下，新增 SQLite `schedules` 與綁定宿主 `pid + birthTime` 的 On-demand Scoped Worker（`hail schedule add|ls|rm`），並透過可插拔 PTY Macro 執行器（`herdr`/`orca` 螢幕就緒輪詢防誤送）與 Pi 原生 `ctx.newSession()` 接力打通定時自我提醒與 `/new` → `/track-ingest` 跨對話自動化。
-- 驗證基線：`node --test test/*.test.mjs`（11 支測試檔，97/97 通過）
+  - Adapter 缺口收斂與標準插件清單（2026-12-17）：將 `router.mjs` 投遞升級為 `capabilities` 完整路由矩陣、補齊 Orca Chat `hostWake()` 與 `jcode` Skill／Transcript 支援、記錄真實 `claude.exe 2.1.346` 隔離探針界線，並對齊 `agent-plugins.org` v1.0.0 產出 `plugin.json` 與結構驗證器。
+- 驗證基線：`node --test test/*.test.mjs`（12 支測試檔，102/102 通過）
