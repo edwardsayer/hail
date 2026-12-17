@@ -15,6 +15,15 @@ import { runDoctor } from "../src/doctor.mjs";
 import { resolveIdentity } from "../src/identity.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
 import { removeAgyEndpoint, writeAgyEndpoint } from "../src/adapters/harness/agy.mjs";
+import { registerWebhookNode, unregisterWebhookNode } from "../src/adapters/harness/webhook.mjs";
+import {
+  addWebhook,
+  buildWebhookAuth,
+  listWebhooks,
+  publicWebhookView,
+  removeWebhook,
+} from "../src/adapters/webhook/config.mjs";
+import { startWebhookCallbackServer } from "../src/adapters/webhook/callback-server.mjs";
 import { isPeekDisabled, mergeHostHint } from "../src/adapters/harness/host-identity.mjs";
 import { createWorkspaceRegistry } from "../src/adapters/workspace/registry.mjs";
 import { formatPeekOutput, peekSession } from "../src/peek.mjs";
@@ -78,6 +87,9 @@ Commands:
                            add: --ssh <host> | --via <command> | --relay (peer dials in via connect --subscribe)
   connect                  Start stdio NDJSON relay server or connect to peer
   transports               List transport adapters (list)
+  webhook                  Manage HTTP Webhook Bot nodes (add | ls | rm | serve)
+                           add: --url <endpoint> --hmac-secret-env <ENV> [--callback-url <url>]
+                           serve: loopback callback endpoint (--port 8787 --host 127.0.0.1)
 
 Global Options:
   --home <dir>             Override HAIL_HOME directory
@@ -101,6 +113,16 @@ Global Options:
   --ssh <host>             With machine add: ssh host running hail connect
   --via <command>          With machine add: command spawning remote hail connect (stdio NDJSON)
   --relay                  With machine add: peer connects in via hail connect --subscribe; queue locally
+  --url <endpoint>         With webhook add: external bot HTTP(S) endpoint URL
+  --callback-url <url>     With webhook add: callback URL advertised to the bot
+  --hmac-secret-env <ENV>  With webhook add: env var holding the HMAC-SHA256 secret (never inline)
+  --token-env <ENV>        With webhook add: env var holding a header auth token
+  --header-name <name>     With webhook add: auth header name (default Authorization)
+  --header-prefix <text>   With webhook add: auth header value prefix (default "Bearer ")
+  --no-auth                With webhook add: register without outbound auth (no callback verification)
+  --timeout-ms <ms>        With webhook add: HTTP timeout (default 10000)
+  --host <addr>            With webhook serve: bind address (default 127.0.0.1)
+  --port <n>               With webhook serve: listen port (default 8787)
   --dry-run                Preview install/uninstall changes without writing files
   --json                   Output JSON
   --skill                  Print agent SKILL manual and exit
@@ -176,6 +198,16 @@ async function main() {
       ssh: { type: "string" },
       via: { type: "string" },
       relay: { type: "boolean", default: false },
+      url: { type: "string" },
+      "callback-url": { type: "string" },
+      "hmac-secret-env": { type: "string" },
+      "token-env": { type: "string" },
+      "header-name": { type: "string" },
+      "header-prefix": { type: "string" },
+      "no-auth": { type: "boolean", default: false },
+      "timeout-ms": { type: "string" },
+      host: { type: "string" },
+      port: { type: "string" },
       subscribe: { type: "string" },
       peer: { type: "string" },
       as: { type: "string" },
@@ -295,6 +327,94 @@ async function main() {
       return;
     }
     throw new Error(`Unknown machine subcommand: ${sub}`);
+  }
+
+  if (cmd === "webhook") {
+    const sub = positionals[1] || "ls";
+    if (sub === "add") {
+      const alias = positionals[2];
+      const auth = buildWebhookAuth({
+        hmacSecretEnv: values["hmac-secret-env"],
+        tokenEnv: values["token-env"],
+        headerName: values["header-name"],
+        headerPrefix: values["header-prefix"] === undefined ? undefined : values["header-prefix"],
+        noAuth: values["no-auth"],
+      });
+      const node = addWebhook({
+        alias,
+        endpointUrl: values.url,
+        callbackUrl: values["callback-url"],
+        room: values.room,
+        timeoutMs: values["timeout-ms"],
+        auth,
+        explicitHome: values.home,
+      });
+      const store = openStore(values.home);
+      let session;
+      try {
+        session = registerWebhookNode(store, node.alias, node);
+      } finally {
+        store.close();
+      }
+      const view = { ...publicWebhookView(node), session_id: session.session_id };
+      output(view, values.json, (v) => {
+        const envRef = v.auth.secret_env || v.auth.token_env;
+        return `Added webhook ${v.alias} -> ${v.endpoint_url} (auth=${v.auth.type}${envRef ? ` env=${envRef}` : ""}) session=${v.session_id}`;
+      });
+      return;
+    }
+    if (sub === "ls" || sub === "list") {
+      const rows = listWebhooks(values.home).map(publicWebhookView);
+      output(rows, values.json, (list) =>
+        list.length === 0
+          ? "No webhook nodes configured."
+          : list
+              .map((w) => {
+                const envRef = w.auth.secret_env || w.auth.token_env;
+                return `- ${w.alias}: ${w.endpoint_url}${w.callback_url ? ` callback=${w.callback_url}` : ""} [auth=${w.auth.type}${envRef ? `:${envRef}` : ""}]`;
+              })
+              .join("\n")
+      );
+      return;
+    }
+    if (sub === "rm" || sub === "remove") {
+      const alias = positionals[2];
+      const removed = removeWebhook(alias, values.home);
+      let unregistered = false;
+      if (removed) {
+        const store = openStore(values.home);
+        try {
+          unregistered = unregisterWebhookNode(store, alias);
+        } finally {
+          store.close();
+        }
+      }
+      output({ alias, removed, unregistered }, values.json, (r) =>
+        r.removed ? `Removed webhook ${r.alias}` : `Not found: ${r.alias}`
+      );
+      return;
+    }
+    if (sub === "serve") {
+      const server = await startWebhookCallbackServer({
+        home: values.home,
+        host: values.host || "127.0.0.1",
+        port: values.port !== undefined ? Number(values.port) : 8787,
+      });
+      output(
+        { url: server.url, host: server.host, port: server.port, path: server.path },
+        values.json,
+        (info) => `Webhook callback server listening on ${info.url} (loopback only; Ctrl+C to stop)`
+      );
+      await new Promise((resolve) => {
+        const stop = () => {
+          server.close().then(resolve);
+        };
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+      });
+      return;
+    }
+    throw new Error(`Unknown webhook subcommand: ${sub}`);
   }
 
   if (cmd === "connect") {

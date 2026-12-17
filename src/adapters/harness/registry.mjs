@@ -3,6 +3,7 @@ import { agyAdapter } from "./agy.mjs";
 import { claudeAdapter } from "./claude.mjs";
 import { codexAdapter } from "./codex.mjs";
 import { jcodeAdapter } from "./jcode.mjs";
+import { webhookAdapter } from "./webhook.mjs";
 
 const HARNESS_ALIASES = {
   agy: "antigravity",
@@ -10,7 +11,7 @@ const HARNESS_ALIASES = {
 };
 
 export function createHarnessRegistry(customAdapters = []) {
-  const adapters = [piAdapter, claudeAdapter, codexAdapter, jcodeAdapter, agyAdapter, ...customAdapters];
+  const adapters = [piAdapter, claudeAdapter, codexAdapter, jcodeAdapter, agyAdapter, webhookAdapter, ...customAdapters];
   const byId = new Map(adapters.map((a) => [a.id, a]));
   const resolveId = (id) => (byId.has(id) ? id : HARNESS_ALIASES[id] || id);
 

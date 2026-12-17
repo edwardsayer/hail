@@ -484,7 +484,8 @@ export async function dispatchMessage(
   const deliveryResult = await deliverStoredMessage(store, registry, msg, targetSession, { ifIdle });
 
   return {
-    ok: true,
+    // 傳輸層明確失敗（例如 webhook HTTP 非 2xx／網路錯誤）不得回報成功。
+    ok: deliveryResult.delivery !== "failed",
     message_id: msg.message_id,
     ask_id: finalAskId,
     to: msg.to_name,
@@ -559,9 +560,21 @@ async function deliverStoredMessage(store, registry, msg, targetSession, { ifIdl
           receiptDetail: deliveryDetail,
           acceptedAt,
         });
+      } else if (delivery === "failed") {
+        updateDeliveryStatus(store.db, msg.message_id, "failed", { receiptDetail: deliveryDetail });
       } else {
         updateDeliveryStatus(store.db, msg.message_id, "queued", { receiptDetail: deliveryDetail });
       }
+    } else if (delivery === "failed") {
+      // HTTP 失敗不偽標 accepted_by_transport；receipt_detail 保留錯誤與重試資訊。
+      updateDeliveryStatus(store.db, msg.message_id, "failed", { receiptDetail: deliveryDetail });
+    } else if (delivery === "accepted_by_transport") {
+      // 外部 Webhook Bot 等只認傳輸層收件的目標：inline 模式也停在 accepted_by_transport。
+      acceptedAt = Date.now();
+      updateDeliveryStatus(store.db, msg.message_id, "accepted_by_transport", {
+        receiptDetail: deliveryDetail,
+        acceptedAt,
+      });
     } else if (res.consumeInbox) {
       acceptedAt = Date.now();
       updateDeliveryStatus(store.db, msg.message_id, msg.delivery_status || "sent", {

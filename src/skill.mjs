@@ -81,6 +81,23 @@ export const SKILL_TEXT = `# Hail CLI Manual (User-level Cross-Harness Walkie-Ta
 - Workspace adapters (\`herdr\`, \`orca\`, \`acp-host\`, \`osc\`) need no install; they read host env/CLI:
   \`hail workspaces list\`.
 
+## Webhook Bots (HTTP)
+
+- Register an external HTTP webhook bot as an addressable alias (secrets live only in env vars, never on disk or argv):
+  \`hail webhook add <alias> --url <endpoint> --hmac-secret-env <ENV> [--callback-url <url>] [--timeout-ms 10000]\`
+  Alternative auth: \`--token-env <ENV> [--header-name Authorization --header-prefix "Bearer "]\` or \`--no-auth\`.
+  \`add\` also registers the node as a \`webhook:<alias>\` session, so \`hail send|ask <alias>\` routes to it.
+- List / remove nodes (only env var names are ever printed):
+  \`hail webhook ls [--json]\`, \`hail webhook rm <alias>\`
+- Outbound \`deliver()\` POSTs JSON (\`message_id\`, \`ask_id\`, \`hop_count\`, \`max_hops\`, \`envelope\`, \`callback_url\`) with
+  \`x-hail-webhook\` / \`x-hail-timestamp\` / \`x-hail-signature: sha256=HMAC-SHA256(secret, "<timestamp>.<rawBody>")\`.
+  HTTP 2xx maps to \`accepted_by_transport\` (transport accepted only); non-2xx/timeout maps to \`failed\` with retry info in \`hail msg <id>\`.
+- Run the optional loopback callback endpoint (embeddable module: \`src/adapters/webhook/callback-server.mjs\`):
+  \`hail webhook serve [--port 8787 --host 127.0.0.1]\` → \`POST http://127.0.0.1:8787/hail/webhook/callback\`
+  Callbacks must carry a valid HMAC signature + timestamp within 5 minutes and the original \`ask_id\`;
+  the reply is written as a pointer-envelope doorbell and wakes the original local asker.
+  \`hop_count\` is derived as parent+1 (never lowered) and capped by the parent's \`max_hops\`.
+
 ## Protocol Rules (Loop Guard)
 
 1. Always check the \`expects_reply\` attribute on incoming \`<hail ...>\` envelopes.
