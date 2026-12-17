@@ -3,7 +3,7 @@ schema_version: 2
 track: webui
 tags: [hail, webui, remote, topology, relay, cloudbots]
 stage: federated-topology-monitor
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-webui
 branch: feat/webui
 specs:
@@ -20,23 +20,16 @@ gates:
 history:
   - "2026-12-17: 依使用者規劃立案 WebUI 跨網與 Cloudbots 監控擴充 stage"
   - "2026-12-17: 使用者續作授權啟動；worktree D:\GitDev\hail-wt-webui／feat/webui"
-wait_on: slot
-wait_kind: merge_slot
-wait_scope: stage
-wait_gate_id: merge_slot
-wait_release_condition: slot: hail-main 授予序列化 master 合併時段（feat/webui → master，webui.federated-topology-monitor）
-wait_summary: webui.federated-topology-monitor 可合併（四輪盲審 PASS 3ba1e78、webui 12/12、全量 123/123、drift_clean）；已透過 Orca msg_86f974973600 向 hail-main 申請序列化 master 合併時段
-wait_artifact: dev/tests/webui/federated-topology-monitor-R1/review.md
-wait_since: 2026-12-17
+  - "2026-12-17: 四輪盲審 PASS、master 整合（64d237c）與 finalize 歸檔"
 ---
 # Stage: webui.federated-topology-monitor — 跨網聯邦拓蹼、Relay 游標與 Cloudbots 狀態監控
 
 ## 1. 現況摘要
-- 進度：完成 4；移交 0（R1 實作、四輪盲審收斂 PASS、漂移核對完成）
-- 當前焦點：待向 hail-main 申請序列化 master 合併時段；合入後 finalize
-- 阻塞：等待 master 合併時段（序列化整合；push/tag/release 為保留關卡）
-- 下一步：取得時段後 `git -C D:\GitDev\hail merge --no-ff feat/webui` → 全量測試 → finalize 歸檔 → 回報 [track-finalize 完工] 並釋放時段
-- 最後更新：2026-12-17（R3）
+- 進度：完成 4；移交 0（已 finalize 歸檔）
+- 當前焦點：已整合 master 並完成 finalize；webui 全軌已授權項目皆完工歸檔
+- 阻塞：無
+- 下一步：待命（webui track 無未完成已授權 stage）
+- 最後更新：2026-12-17（R4）
 
 ## 2. 目標與範圍
 將 `hail ui` 從本機單機擴充為完整的跨機／跨雲觀測面：
@@ -106,3 +99,16 @@ wait_since: 2026-12-17
 - 續接：dev/planning/STAGE-webui.federated-topology-monitor.md#5-輪次記錄；待 hail-main 核配 master 合併時段，合入 `D:\GitDev\hail`（master `5d154b2`，為 HEAD 祖先，無需再同步）→ 跑全量測試 → finalize 歸檔 → 回報 [track-finalize 完工] 並釋放時段
 - 下一步：待 hail-main 回覆合併時段；取得後 `git -C D:\GitDev\hail merge --no-ff feat/webui` → `node --test test/*.test.mjs` → finalize（status=done／歸檔／TRACK／path-scoped commit）→ 回報 [track-finalize 完工] 並釋放時段
 - 解除條件：slot: hail-main 授予序列化 master 合併時段（feat/webui → master，webui.federated-topology-monitor）
+
+### R4（2026-12-17）：master 整合（64d237c）與 finalize
+- 授權依據：同 R1；Orca 協調訊息 `msg_6d3bd84a7570` 核配 D:\GitDev\hail（master `5d154b2`）獨佔合併時段予 hail-webui，要求完成本機主線整合與 finalize。
+- 做了什麼：確認 master `5d154b2` tracked clean；`git -C D:\GitDev\hail merge --no-ff feat/webui`（來源 HEAD `77c2d0c`、整合前 master `5d154b2`）→ merge commit `64d237c`（無衝突）；master 全量 `node --test test/*.test.mjs` → 123/123 PASS；清除 wait、stage `status: done`、更新 TRACK-webui、歸檔 stage；path-scoped commit；未觸碰未追蹤 `MASTER-ledger.md`／`MASTER-decisions.md`／`dev/archive/ledgers/`，未 push/tag。
+- 回合結果：validation
+- 回合出口：complete
+- 證據：command: `git -C D:\GitDev\hail merge --no-ff feat/webui` → merge commit `64d237c`（來源 `77c2d0c`，master 先前 `5d154b2`）
+- 證據：command: `node --test test/*.test.mjs`（master `64d237c`）→ PASS (123/123, 17 files)
+- 證據：diff: repo=hail master 5d154b2..64d237c (src/webui/, test/webui.test.mjs, dev/specs/webui.dashboard.md, dev/tests/webui/federated-topology-monitor-R1/, dev/planning/STAGE-webui.federated-topology-monitor.md → archive)
+- 證據：report: tests/webui/federated-topology-monitor-R1/review.md（gate-verdict PASS｜gate-reviewed-rev 3ba1e78d305c37df460c5cc38f2ced57b2aa35b5）
+- Spec：已同步（specs/webui.dashboard.md；無新變更）
+- 續接：已結案歸檔；webui 全軌已授權項目（architecture-and-prototype／local-dashboard-mvp／federated-topology-monitor）皆完成
+- 下一步：待命；本 stage 已結案歸檔，master 合併時段已釋放
