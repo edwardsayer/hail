@@ -1,0 +1,33 @@
+{
+  "schemaVersion": "1.0.0",
+  "name": "hail",
+  "version": "0.1.0",
+  "description": "Decentralized user-level cross-harness CLI walkie-talkie for coding agents.",
+  "skills": [
+    "skills/hail"
+  ],
+  "extensions": {
+    "dev.hail": {
+      "cli": "bin/hail.mjs",
+      "harnesses": [
+        "pi",
+        "claude-code",
+        "codex",
+        "jcode",
+        "antigravity",
+        "webhook"
+      ],
+      "workspaces": [
+        "acp-host",
+        "herdr",
+        "orca",
+        "osc"
+      ],
+      "transports": [
+        "ssh",
+        "via",
+        "mcp"
+      ]
+    }
+  }
+}

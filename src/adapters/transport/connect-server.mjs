@@ -1,6 +1,8 @@
+import path from "node:path";
 import readline from "node:readline";
-import { openStore } from "../../store.mjs";
+import { getSession, openStore } from "../../store.mjs";
 import { dispatchMessage, whoAgents } from "../../router.mjs";
+import { peekSession } from "../../peek.mjs";
 import { applyLoopGuard } from "./loop-guard.mjs";
 import { getLocalMachineName } from "./machines.mjs";
 
@@ -74,11 +76,36 @@ export function runConnectServer({
           maxHops: req.maxHops || 5,
         });
         writeLine({ id, ok: true, result: res });
+      } else if (op === "peek") {
+        // 跨機唯讀觀測：由呼叫端在本地先過 assertCanPeek（writer／--no-peek），
+        // 遠端再以本機 env（HAIL_PEEK_DISABLE）與 target host hint 約束內容。
+        if (!req.target) {
+          writeLine({ id, ok: false, error: "target is required for peek", code: "invalid_args" });
+          return;
+        }
+        const callerSession = req.callerSession
+          ? getSession(store.db, req.callerSession)
+          : req.from
+            ? getSession(store.db, req.from)
+            : null;
+        const env = { ...process.env };
+        if (req.redact) env.HAIL_PEEK_DISABLE = "1";
+        const result = await peekSession(store.db, req.target, {
+          screen: Boolean(req.screen),
+          lines: Number(req.lines) || 40,
+          limit: Number(req.limit) || 8,
+          hostHintDir: path.join(store.homeDir, "hosts"),
+          harnessRegistry: registry,
+          workspaceRegistry: registry?._workspaceRegistry || null,
+          callerSession,
+          env,
+        });
+        writeLine({ id, ok: true, result });
       } else {
         writeLine({ id, ok: false, error: `unknown op: ${op}` });
       }
     } catch (err) {
-      writeLine({ id, ok: false, error: err?.message || String(err) });
+      writeLine({ id, ok: false, error: err?.message || String(err), code: err?.code || null });
     }
   });
 

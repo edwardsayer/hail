@@ -42,6 +42,7 @@ export function reportAcpEvent(store, sessionId, event = {}) {
 export const acpHostWorkspaceAdapter = {
   id: "acp-host",
   supportsDraftWait: false,
+  supportsPtyMacro: false,
   detect({ env = process.env }) {
     if (env.HAIL_HOST_MODE === "acp" || env.HAIL_HOST_MODE === "sdk" || env.ACP_SESSION_ID) {
       return {

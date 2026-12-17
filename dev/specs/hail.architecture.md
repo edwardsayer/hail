@@ -7,6 +7,7 @@ history:
   - "2026-12-02: 補充原生 SDK / ACP UI 宿主場景（Host Control Plane、Session Token、Host-side Watcher）"
   - "2026-12-05: 回填實作現況：reg/unreg/--force、hook bridge、install/uninstall、workspace tab 名稱偵測與別名規則"
   - "2026-12-17: 新增 Transport Adapter 第三軸（ssh/via/reserved mcp）、relay 回條欄位（queued_at_relay/relayed_at）與跨機 Loop Guard 規格"
+  - "2026-12-17: mcp transport（mcp2cli events poll/stream、游標續傳、room_ack）、Hub 入站 Pointer+DIFC taint 與跨機 peek 規格"
   - "2026-12-17: 拍板 Hybrid 運行模型：本機協作維持無 Daemon SQLite WAL 直連；遠端連線池與 WebUI 統一收斂為選配單一 Local Gateway"
 ---
 # hail.architecture — 去中心化跨 Harness CLI 對講機系統架構與規格
@@ -16,7 +17,7 @@ history:
 本文件為 `hail` 領域之架構與介面契約權威，涵蓋：
 1. User-level Agent Skill 與零 MCP 的純 CLI 核心設計。
 2. 本地 SQLite WAL 狀態與信封路由規格（含 Loop Guard 與 Smart Queuing）。
-3. 三正交擴充軸：**Harness Adapter**（Agent 身分識別與喚醒）、**Workspace Adapter**（Herdr / Orca / T3 Code 之 Tab 同步與終端補位喚醒）與 **Transport Adapter**（跨機／跨網傳送：`ssh` / `via` / 預留 `mcp`）。
+3. 三正交擴充軸：**Harness Adapter**（Agent 身分識別與喚醒）、**Workspace Adapter**（Herdr / Orca / T3 Code 之 Tab 同步與終端補位喚醒）與 **Transport Adapter**（跨機／跨網傳送：`ssh` / `via` / `mcp`（`mcp2cli`））。
 4. 跨主機傳訊機制（借鑑 `herdr-core` 的 `machine --via` 與 `connect` 雙向 stdio 管道，現由 Transport Adapter 抽象承接）。
 
 外部實測前置依據見 [agent-hail-windows-evaluation.md](../../docs/agent-hail-windows-evaluation.md) 與 [concord-mcp-compatibility-evaluation.md](../../docs/concord-mcp-compatibility-evaluation.md)。
@@ -98,7 +99,7 @@ flowchart TB
 | **Router & Loop Guard** | 管理房間/標籤路由、Busy 排隊、`askId` 配對與 `hop_count` 斷路器。 | `expects_reply: false` 或達 `max_hops` 禁止自動回覆。 |
 | **Harness Adapter Registry** | 可插拔之 Agent 適配層，宣告 `capabilities`（`watch`, `hook-drain`, `steer`, `idle-wake`, `monitor-command`）。 | 身分為**單一原子解析**：一次呼叫同時得出 session id、host PID 與各自來源（`id_source`／`pid_source`）。id 優先序：`flag:--session` > `env:HAIL_SESSION_ID` > harness 自身 token（`env:PI_SESSION_ID`／`env:JCODE_SESSION_ID`／`env:JCODE_SESSION`／`env:ANTIGRAVITY_CONVERSATION_ID`） > 容器 id（`env:ORCA_AGENT_SESSION_ID` > `env:ORCA_TAB_ID` > `env:ORCA_TERMINAL_HANDLE` > `env:HC_TERMINAL_ID`） > `pid:<pid source>`；pid 優先序：`flag:--pid` > `host-file:<harness>`（bridge 公布真實 PID） > `ancestor:<exe>`（程序樹掃描，有快取） > `self`（僅靠 90 秒心跳 TTL）。同時避免同程序多 SDK Session 撞車與祖先環境變數滲透；別名不重複 harness 名稱。 |
 | **Workspace Adapter Registry** | 可插拔之宿主控制面（Host Control Plane），同步 Tab/卡片名稱、未讀狀態與宿主層喚醒。 | Terminal 宿主支援 `PTY send` + `draft_wait`（選配）；SDK/ACP 宿主無 PTY，`draft_wait` 降為選配，改由外層 Host 驅動 `session/prompt` 或 SDK `send()`。Herdr tab 名稱由 `hc get <id>` 的 `labels.where`（`<space> / <tab>`）解析，Orca 直接呼叫原生 `orca` CLI（`terminal list --include-visual-layouts` / `agent list`）取得；`HERDR_TAB_NAME` / `ORCA_TAB_NAME` 可覆寫。`install`／`uninstall` 目前為 no-op 契約（使用宿主既有 env/CLI）。 |
-| **Transport Adapter Registry** | 可插拔之跨機／跨網傳送層（`ssh` | `via` | 預留 `mcp`），管理 `~/.hail/machines.json`，封装舊有 `machines.mjs`／`connect.mjs`。 | 介面契約：`send(target, envelopeMeta)`、`startRelay(machineName, onInbound)`（斷線指數退避重連 ＋ ping 握手確認）、`syncSince(cursor)`（ssh/via 不支援，由 mcp transport 提供）、`healthCheck(machineName)`。`relay: true` 型 machine 不撥號，訊息寫入本地 `queued_at_relay` 佇列等對方 `connect --subscribe` 取走；零開放 Port、可穿透 NAT。 |
+| **Transport Adapter Registry** | 可插拔之跨機／跨網傳送層（`ssh` | `via` | `mcp`（`mcp2cli`）），管理 `~/.hail/machines.json`，封装舊有 `machines.mjs`／`connect.mjs`。 | 介面契約：`send(target, envelopeMeta)`、`startRelay(machineName, onInbound)`（斷線指數退避重連；ssh/via 以 ping 握手確認，mcp 以 `events poll` 確認並以 `events stream` 常駐）、`syncSince(cursor)`（ssh/via 不支援，`mcp` 以 `events poll --cursor` 單輪補收）、`healthCheck(machineName)`。`relay: true` 型 machine 不撥號，訊息寫入本地 `queued_at_relay` 佇列等對方 `connect --subscribe` 取走；`mcp` 以 `~/.hail/relays/<hub>.json` 保存 `last_cursor`／`pending_acks`，未安裝 `mcp2cli` 僅停用 `mcp`；零開放 Port、可穿透 NAT。 |
 
 ---
 
@@ -255,14 +256,17 @@ sequenceDiagram
 
 #### 3.6 Transport Adapter 抽象、重連與跨機 Loop Guard
 
-`src/remote/` 的舊 `connect.mjs`／`machines.mjs` 已封裝至 `src/adapters/transport/`（`registry.mjs`、`ssh.mjs`、`mcp.mjs` 預留、`machines.mjs`、`connect-server.mjs`、`loop-guard.mjs`）；
+`src/remote/` 的舊 `connect.mjs`／`machines.mjs` 已封裝至 `src/adapters/transport/`（`registry.mjs`、`ssh.mjs`、`mcp.mjs`、`machines.mjs`、`connect-server.mjs`、`loop-guard.mjs`）；
 `src/remote/connect.mjs` 與 `src/remote/machines.mjs` 保留為向後相容的 re-export／轉接層，`hail machine`、`hail connect` 與 `test/remote-connect.test.mjs` 行為不變。
 
-- **machine 三型**：`via`（任意可執行命令，stdio NDJSON）、`ssh`（`ssh -o BatchMode=yes <host> hail connect`）、`relay: true`（對方主動 `hail connect --subscribe <localMachine>` 撥入；本地不撥號）。`hail machine add <name> --relay` 可設定；`hail transports list` 列出 adapter 與可用性。
+- **machine 四型**：`via`（任意可執行命令，stdio NDJSON）、`ssh`（`ssh -o BatchMode=yes <host> hail connect`）、`relay: true`（對方主動 `hail connect --subscribe <localMachine>` 撥入；本地不撥號）、`transport: "mcp"`（`machine add <name> --transport mcp --hub <hub>`，經外部 `mcp2cli`；可選 `--mcp2cli <cmd>` 或 `HAIL_MCP2CLI` 覆寫指令）。`hail transports list` 列出 adapter 與可用性。
 - **Relay 回條欄位**：`messages` 新增 `queued_at_relay`（暂存於中繼佇列時間；`relay` 型 machine 寫入即為 `delivery_status='queued_at_relay'`）與 `relayed_at`（connect server `--subscribe` 推送時 COALESCE 寫入，接收端本地入庫亦帶回）。舊庫由 `migrateSchema()` 的 `ALTER TABLE` migration 補齊；`hail msg <id>` 回條同步輸出新欄位。
 - **斷線指數退避重連**：`startRelay` 以 `{"op":"ping"}` 握手確認連線（spawn 成功不等於可達；`helloTimeoutMs` 內未回應即終止重試）。非預期退出依 `backoffBaseMs * backoffFactor^(attempt-1)`（上限 `backoffMaxMs`）重連；連線穩定維持 `stableAfterMs` 後 attempt 歸零。`relay.health()` 回傳 `{ status, connected, attempts, lastError, lastConnectedAt, attempt, pid }` 供 `healthCheck()` 外的長連線観測。
-- **跨機 Loop Guard（Router 與 Transport 雙邊）**：`applyLoopGuard()` 為单一實作；Router 在本機發出（含 remote machine/target 分支）與遠端收件（`connect` server 轉入 `dispatchMessage`）都套用，Transport 在 `send()` 與 relay 推送／拉回時再套用一次。`hop_count`、`max_hops`、`ask_id`、`reply_to_id` 全程随 envelopeMeta／relay 事件保留；達 `hop_count >= max_hops` 時 `expects_reply` 強制降為 `false`、`op` 由 `ask` 降為 `send`／`reply`，結果同步回報 `loop_guard_capped: true`。
-- **`healthCheck()`**：透過 `{ op: "ping" }` RPC 回傳 `{ ok, reachable, transport, status, latency_ms, pong, error }`（未知 machine → `unknown_machine`；程序退出 → `unreachable`；reserved mcp → `unavailable`）。
+- **`mcp` Transport（`mcp2cli`／MCP `2026-07-28` `events` SEP-3415）**：直接管理 `mcp2cli <hub> events poll --cursor <c>`／`events stream --cursor <c>`（**不走** `mcp2cli daemon`，直接消費 stdout NDJSON）；`room_send` 出生站（stdin JSON）、`room_ack <message_id>` 回傳 Hub 收件確認、`events heartbeat` 輕量同步邏輯在線名單。兩段式啟動：先 `events poll --cursor <last_cursor>` 排空 `hasMore` backlog，再開 `events stream --cursor <last_cursor>`；子行程退出即斷線→退避重連回到 poll。游標與 `pending_acks` 原子寫入 `~/.hail/relays/<hub>.json`（tmp+rename），每則訊息處理後落盤。
+- **Hub 入站邊界**：入站訊息保留 Hub `message_id`（`dispatchMessage(...,{messageId})` 冪等去重，已存過只推游標不重寫不重喚）、一律強制 **Pointer Envelope** 門鈴（`deliveryMode: "pointer"`）， sender session 標記 `external:mcp:<hub>` **DIFC taint**（以 `allowIfcOverride` 存入訊息 `sensitivity_labels`，目標 `read`/`drain` 時累加到自身 `taint_labels`）。目標執行 `hail read` 或 `hail drain --mark-read` 使訊息進入 `fetched_by_agent`（`fetched_at` 非空）時，Relay 對 Hub 回傳 `room_ack(message_id)`（`--peek` 不觸發）。
+- **跨機 Loop Guard（Router 與 Transport 雙邊）**：`applyLoopGuard()` 為单一實作；Router 在本機發出（含 remote machine/target 分支）與遠端收件（`connect` server 轉入 `dispatchMessage`）都套用，Transport 在 `send()` 與 relay 推送／拉回（含 mcp `room_send`／入站事件）時再套用一次。`hop_count`、`max_hops`、`ask_id`、`reply_to_id` 全程随 envelopeMeta／relay 事件保留；達 `hop_count >= max_hops` 時 `expects_reply` 強制降為 `false`、`op` 由 `ask` 降為 `send`／`reply`，結果同步回報 `loop_guard_capped: true`。
+- **跨機 `{ op: "peek" }`**：`connect` server（ssh/via）新增 `peek` op；`hail peek <machine>/<agent>` 先本地 `assertCanPeek`（`writer`／`--no-peek` 委託邊界），再經 Transport 送 `{op:"peek", target, screen, lines, limit, callerSession, redact}`。目標端仍受自身 `HAIL_PEEK_DISABLE`／host hint `peek_disabled` 約束；结果 `target_sensitivity_labels` 回傳後對呼叫方施以 taint。
+- **`healthCheck()`**：透過 `{ op: "ping" }`（ssh/via）或 `events poll --limit 1`（mcp）回傳 `{ ok, reachable, transport, status, latency_ms, pong, error }`（未知 machine → `unknown_machine`；程序退出 → `unreachable`；mcp2cli 未安裝 → `unavailable`）。`hail doctor` 於 `optional.mcp2cli` 回報選配状態，未安裝不計 warn／error。
 
 ---
 
@@ -281,7 +285,7 @@ sequenceDiagram
 6. **為何顯示別名不含 harness 名稱？**
    - harness 已是獨立欄位（`who`、路由與 deliver 都使用它），別名只需要人類可辨識的位置資訊：workspace tab 名，否則 `<folder>-<pid>`。`name_is_default` 會持久化：預設別名隨 tab 改名自動跟隨，`--name`／`HAIL_AGENT_NAME` 指定的名稱黏住不被覆蓋，`reg --reset-name` 可交還預設別名（不必刪 row）。同一 tab 若有多個程序共用別名，`getSession` 依 `last_seen_at` 取最新者；需要精確路由時改用 `session_id`。
 7. **為何將跨機傳送抽為第三軸 Transport Adapter，而不直接改寫 Router？**
-   - 跨機/跨網未來要接 `mcp2cli` 與雲端 Hub（後續 stage），Router 不應知道撥號細節；以 `src/adapters/transport/registry.mjs` 依 machine 設定選 `ssh`／`via`／預留 `mcp`，並保留 `src/remote/` 舊匯入路徑，讓既有 `hail machine`／`hail connect`／`test/remote-connect.test.mjs` 零變更向後相容。Loop Guard 抽為 `loop-guard.mjs` 单一實作，避免 Router 與 Transport 兩邊規則飄移。
+   - 跨機／跨網要接 `mcp2cli` 與雲端 Hub，Router 不應知道撥號細節；以 `src/adapters/transport/registry.mjs` 依 machine 設定選 `ssh`／`via`／`mcp`，並保留 `src/remote/` 舊匯入路徑，讓既有 `hail machine`／`hail connect`／`test/remote-connect.test.mjs` 零變更向後相容。Loop Guard 抽為 `loop-guard.mjs` 单一實作，避免 Router 與 Transport 兩邊規則飄移。`mcp` Transport 將 `mcp2cli` 當選配外部 CLI（未安裝只停用 mcp），保持本機零 Daemon、直接消費 stdout NDJSON 的 Windows 相容路徑。
 8. **為何採用 Hybrid 運行模型（本機直連 SQLite WAL ＋ 遠端／WebUI 收斂為單一 Local Gateway）？**（2026-12-17 拍板）
    - **本機協作不依賴常駐 Daemon**：`hail reg`/`send`/`read`/`hook`/`peek` 維持透過 `store.mjs` 直連 `~/.hail/hail.db`（SQLite WAL），避免背景服務故障成為全場單點失效，也確保 Hook 零額外延遲；儲存不變量與授權邊界由 `store.mjs`/`router.mjs` 交易層把關。
    - **遠端連線與 WebUI 收斂為單一選配 Local Gateway**：避免多個視窗重複連線同一個 Cloud Hub 或互搶 `last_cursor`，同時集中持有記憶體內的 `startRelay().health()`、Webhook callback 入口與 WebUI Loopback HTTP/SSE 投影；Gateway 未啟動時本機互敲照常運作，啟動後依游標自動補齊離線跨網訊息。
@@ -290,7 +294,7 @@ sequenceDiagram
 
 ## 實作現況與限制
 
-- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／預留 `mcp`）、relay 重連與跨機 Loop Guard、跨宿主活性分離與 `hail peek`、以及出站 `webhook` Harness Adapter 與入站 HMAC callback 模組均已實作；`node --test test/*.test.mjs` 全數通過（87 tests）。
+- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／`mcp`）、relay 重連與跨機 Loop Guard、`mcp2cli` cursor 續傳／`room_ack`／跨機 `peek`、跨宿主活性分離與 `hail peek`、無全域 Daemon 排程回呼與 PTY／Pi 原生多步控制宏、`capabilities` 路由矩陣／Orca Chat `hostWake()`／jcode Skill 與 Transcript、`agent-plugins.org` v1.0.0 manifest、出站 `webhook` Harness Adapter 與入站 HMAC callback（reply 帶 `external:webhook:<alias>` DIFC sensitivity，讀取時 taint 本機 session）、Router Room／DIFC／委託安全治理均已實作；`node --test test/*.test.mjs` 全數通過（112 tests，master 32e73c1 同步後驗證）。
 - **已驗證前提**：
   - `concord inbox watch --once` 配合 `ANTIGRAVITY_AGENTAPI_EXE` 清理可作為 Agy 喚醒器（2026-12-01 實測通過）。
   - Agy 會把 `ANTIGRAVITY_CONVERSATION_ID`（當前 conversation id）、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN` 注入 agent 執行指令的 shell 環境；此為 `agy.exe` 內嵌工具文件的明文說明（2026-12-06 以 binary 靜態檢視確認，同時其 `.cmd` shim 亦會設定該變數），故可作為穩定身分來源。
@@ -304,8 +308,12 @@ sequenceDiagram
   - CLI 慣例：`reg`／`unreg` 為短名，`register`／`unregister` 保留相容；`reg --force` 先刪除當前 session row 再重建（疑難排解用），一般改名改用 `reg --reset-name`。
   - Herdr tab 查詢有 2 秒 timeout 與 graceful fallback（回到 `HC_TERMINAL_ID`）；合成 env（測試）不會 spawn `hc`。
 - **2026-12-17（Wave 2 `core.peer-inspection-activity`）**：在 `store.mjs` 分離心跳 `last_seen_at` 與真實工作活動 `last_activity_at`／`current_tool`，並由 `pi` bridge、各家 hooks 與 `acp-host`（`reportHostActivity`／`reportAcpEvent`）同步；補齊 `herdr`/`orca` `readScreen()`（嚴格過濾 Orca `draft`）、4 家 Harness 32KB 反向尾讀 `readTranscript()`（`src/transcript.mjs`），以及嚴格唯讀的 `hail peek`（`<hail-peek>` 防注入框架與 `HAIL_PEEK_DISABLE=1`）。
-- **2026-12-17（Wave 4 `cloudbots.webhook-adapter`）**：新增出站 `webhook` Harness Adapter（`src/adapters/harness/webhook.mjs`）：`~/.hail/webhooks.json` 註冊外部 HTTP Bot 節點（`endpoint_url`／`callback_url`／`auth` 只存 env 變數名，`hail webhook add|ls|rm|serve`），節點以 `session_id=webhook:<alias>`、`harness=webhook` 寫入 session row，`hail send|ask <alias>` 走原 Router；`deliver()` 以 HMAC-SHA256 簽章（`x-hail-signature: sha256=HMAC-SHA256(secret, "<timestamp>.<rawBody>")`）POST JSON，HTTP 2xx → `accepted_by_transport`（寫 `accepted_at`）、非 2xx／逾時／網路錯誤／缺設定或密鑰 env → `failed`（Router 新增 `failed` 與 inline `accepted_by_transport` 回條映射，`dispatchMessage` 於 `delivery="failed"` 時回 `ok=false`）。入站 callback 為可嵌入的 loopback HTTP 模組（`src/adapters/webhook/callback-server.mjs`，對齊設計決策 #8 的選配 Local Gateway）：強制 `auth.type=hmac` 驗簽＋ 5 分鐘時間戳容忍窗、`ask_id` 對帳（必須是發往該節點的原始訊息）、Pointer Envelope 門鈴寫入本地 SQLite 並喚醒原發訊本機 Agent；`hop_count` 由 `parent.hop_count + 1` 推導（外部不可低報）、`max_hops` 沿用 parent，Loop Guard 於 `hop_count >= max_hops` 強制降 `expects_reply`；callback 喚醒另加 SQLite 原子 sliding-window wake-rate cap（同一原發訊 session 預設任意連續 60 秒最多 5 次，跨 callback process／Gateway restart 有效，超限回 429）；duplicate ask claim、rate slot 與 reply row 在同一 `BEGIN IMMEDIATE` 交易提交，重複回呼回 409；回覆已提交後即使本機喚醒失敗仍消耗 rate slot。Callback 僅接受本機原發訊 session；若原始 ask 來自已設定的 remote machine，回 `409 remote_asker_unsupported`。HTTP 200／`callback_persisted=true` 表示 callback 已落本地 SQLite，`wake_ok` 獨立描述後續本機 Harness 喚醒結果。
-- **待實作驗證**：T3 Code Adapter（維持 backlog）、`mcp` Transport（`mcp2cli` 整合與 cursor 離線補收）、雲端中樞與實際遠端主機（VPS/SSH）上的長時間重連穩定度，將於後續實作 stage 驗證後回填此節。
+- **2026-12-17（Wave 4 `cloudbots.webhook-adapter`）**：新增出站 `webhook` Harness Adapter（`src/adapters/harness/webhook.mjs`）：`~/.hail/webhooks.json` 註冊外部 HTTP Bot 節點（`endpoint_url`／`callback_url`／`auth` 只存 env 變數名，`hail webhook add|ls|rm|serve`），節點以 `session_id=webhook:<alias>`、`harness=webhook` 寫入 session row，`hail send|ask <alias>` 走原 Router；`deliver()` 以 HMAC-SHA256 簽章 POST JSON，HTTP 2xx→`accepted_by_transport`，失敗→`failed`。入站 callback 為可嵌入 loopback 模組，強制 HMAC 驗簽、`ask_id` 對帳、Pointer Envelope 與 Loop Guard；SQLite sliding-window rate cap（任意連續 60 秒最多 5 次／原發訊 session），claim／slot／reply 同一交易原子提交；已設定 remote asker 回 409；HTTP 200 以 `callback_persisted` 與 `wake_ok` 分離落盤與本機喚醒結果；callback reply message 帶 `external:webhook:<alias>` sensitivity，Agent 讀取後 taint session，DIFC 阻擋流向未授權 clearance 的目標。
+- **2026-12-17（Wave 3 `core.security-difc-governance`）**：新增 `src/policy.mjs` 與 `room_acl`／role／sensitivity／taint／delegation 欄位，落地 Room 隔離、`--role writer`、DIFC Taint／`@all` 外洩阻斷、父子委託邊界；以隨機交錯狀態機 Trace 測試驗證不變性。
+- **2026-12-17（Wave 2 `core.scheduled-callback-macro`）**：新增 `src/schedule.mjs` 與 `schedules` SQLite 表，不引入全域常駐 Daemon；`hail schedule add|ls|rm` 使用綁定 `host_pid + host_birth_ms` 的 On-demand Scoped Worker 防止 PID 重用與重入，並以 PTY Macro（herdr／orca 就緒輪詢）與 Pi 原生 `ctx.newSession()` 接力支援定時提醒及跨對話自動化。
+- **2026-12-17（Wave 4 `remote.mcp2cli-transport`）**：`mcp` transport 將選配 `mcp2cli` 作為外部 CLI，直接消費 `events poll --cursor`／`events stream` NDJSON（不走 daemon），保存 Hub cursor、去重並回傳 `room_ack`，支援跨機 `{ op: "peek" }`。
+- **2026-12-17（`core.adapter-hardening`）**：`resolveDeliveryStrategy()` 完整消費 capabilities 矩陣；補齊 Orca Chat `hostWake()`、jcode Skill／Transcript，並加入 `agent-plugins.org` v1.0.0 manifest 結構驗證。
+- **待實作驗證**：T3 Code Adapter（維持 backlog）、Always-on 雲端中樞部署（Node VPS／Cloudflare 決策後續）、實際遠端主機（VPS/SSH）上的長時間重連穩定度、以及 Webhook Bot 真實外部服務端到端對接；`mcp2cli` Transport、cursor 補收、`room_ack` 與跨機 `peek` 已於 `remote.mcp2cli-transport` 實作，實機 Hub 長時驗證仍待後續 stage。
 
 ---
 

@@ -5,7 +5,16 @@ import { getLocalMachineName, getMachine, isRelayMachine, parseRemoteTarget } fr
 import { createTransportRegistry } from "./adapters/transport/registry.mjs";
 import { applyLoopGuard } from "./adapters/transport/loop-guard.mjs";
 import {
+  assertCanRead,
+  evaluateDelegationPolicy,
+  evaluateIfcFlow,
+  evaluateRoomPolicy,
+  getEffectiveRoomLabels,
+  validateRole,
+} from "./policy.mjs";
+import {
   addBroadcastSuppression,
+  addSessionTaintLabels,
   consumeBroadcastSuppression,
   countUnread,
   consumeWebhookCallbackSlotInTransaction,
@@ -21,6 +30,7 @@ import {
   markMessageRead,
   markMessageReplied,
   migrateSessionId,
+  normalizeLabels,
   resolveMessageByPrefix,
   setSessionName,
   setSessionUnreadCount,
@@ -152,15 +162,30 @@ function adoptLegacySession(store, identity) {
 export function registerAgent(
   store,
   identity,
-  { room = "global", status = "idle", detail = "", workspaceRegistry, resetName = false } = {}
-) {
-  const adoptedFrom = adoptLegacySession(store, identity);
-  let session = upsertSession(store.db, {
-    ...identity,
+  {
     room,
+    role,
+    sensitivityLabels,
+    delegation,
+    status = "idle",
+    detail = "",
+    workspaceRegistry,
+    resetName = false,
+  } = {}
+) {
+  const validatedRole = role !== undefined ? validateRole(role) : undefined;
+  const adoptedFrom = adoptLegacySession(store, identity);
+  const upsertPayload = {
+    ...identity,
     status,
     detail,
-  });
+  };
+  if (room !== undefined) upsertPayload.room = room;
+  if (validatedRole !== undefined) upsertPayload.role = validatedRole;
+  if (sensitivityLabels !== undefined) upsertPayload.sensitivity_labels = normalizeLabels(sensitivityLabels);
+  if (delegation !== undefined) upsertPayload.delegation = delegation;
+
+  let session = upsertSession(store.db, upsertPayload);
   if (resetName) {
     // --reset-name：把別名交還給預設來源（tab 名 / <folder>-<pid>），不必刪除重建。
     session = setSessionName(store.db, identity.session_id, identity.name, true) || session;
@@ -201,7 +226,9 @@ export async function dispatchMessage(
     replyToId = null,
     allowBroadcastReplyId = null,
     hopCount: explicitHopCount = null,
-    room = "global",
+    room,
+    crossRoom = false,
+    allowIfcOverride = false,
     maxHops = 5,
     attachments = [],
     ifIdle = false,
@@ -211,6 +238,8 @@ export async function dispatchMessage(
     relayedAt = null,
     atomicReplyToId = null,
     callbackRateLimit = null,
+    messageId = null,
+    createdAt = null,
   }
 ) {
   if (!to || !text) {
@@ -227,6 +256,34 @@ export async function dispatchMessage(
     });
   }
 
+  // 冪等去重（遠端中繼補收）：同一 message_id 已落盤就不重複寫入／喚醒。
+  if (messageId) {
+    const existing = getMessage(store.db, messageId);
+    if (existing) {
+      return {
+        ok: true,
+        duplicate: true,
+        message_id: existing.message_id,
+        ask_id: existing.ask_id ?? null,
+        to: existing.to_name,
+        delivery: "duplicate",
+        delivery_detail: "idempotent skip: message already stored",
+        hop_count: existing.hop_count,
+        max_hops: existing.max_hops,
+        expects_reply: Boolean(existing.expects_reply),
+        loop_guard_capped: false,
+      };
+    }
+  }
+
+  const existingSender = getSession(store.db, senderIdentity.session_id);
+  const senderRoom = existingSender ? existingSender.room : (room || senderIdentity.room || "global");
+  const sender = upsertSession(store.db, {
+    ...senderIdentity,
+    room: senderRoom,
+    status: senderIdentity.status || "idle",
+  });
+
   // Remote machine/target routing (borrowed from herdr-core `machine/t7`)
   // - 已知 relay 型態 machine：不撥號，訊息寫入本地佇列（queued_at_relay），等對方
   //   `hail connect --subscribe <machine>` 取走（Transport Adapter 抽象）。
@@ -235,20 +292,50 @@ export async function dispatchMessage(
   const remoteTarget = parseRemoteTarget(to);
   const remoteMachine = remoteTarget ? getMachine(remoteTarget.machine, store.homeDir) : null;
   if (remoteTarget && remoteMachine) {
-    const hopInfo = resolveHopGuard(store, { replyToId, askId, explicitHopCount, maxHops, expectsReply });
+    const requestedRemoteRoom = room || sender.room || "global";
+    const remoteRoomRes = evaluateRoomPolicy({
+      sender,
+      requestedRoom: room,
+      crossRoom,
+      isBroadcast: false,
+    });
+    if (!remoteRoomRes.allowed) {
+      return filteredPolicy(remoteRoomRes.reason, remoteRoomRes.detail);
+    }
+    const remoteDelRes = evaluateDelegationPolicy({
+      sender,
+      effectiveRoom: requestedRemoteRoom,
+      requestedMaxHops: maxHops,
+    });
+    if (!remoteDelRes.allowed) {
+      return filteredPolicy(remoteDelRes.reason, remoteDelRes.detail);
+    }
+    const remoteIfcRes = evaluateIfcFlow({
+      db: store.db,
+      sender,
+      effectiveRoom: requestedRemoteRoom,
+      isBroadcast: false,
+      allowIfcOverride,
+    });
+    if (!remoteIfcRes.allowed) {
+      return filteredPolicy(remoteIfcRes.reason, remoteIfcRes.detail, { missing_labels: remoteIfcRes.missing_labels });
+    }
+
+    const hopInfo = resolveHopGuard(store, {
+      replyToId,
+      askId,
+      explicitHopCount,
+      maxHops: remoteDelRes.maxHops,
+      expectsReply,
+    });
 
     if (isRelayMachine(remoteMachine)) {
-      const sender = upsertSession(store.db, {
-        ...senderIdentity,
-        room,
-        status: senderIdentity.status || "idle",
-      });
       const message_id = crypto.randomUUID();
       const finalAskId = askId || (hopInfo.expectsReply ? `ask-${message_id.slice(0, 8)}` : null);
       const envelopeMode = resolveEnvelopeMode({
         deliveryMode: normalizedMode,
         text,
-        room,
+        room: requestedRemoteRoom,
         fromFile,
         isBroadcast: false,
         attachments,
@@ -265,7 +352,8 @@ export async function dispatchMessage(
           from_name: sender.name,
           to_session: to,
           to_name: to,
-          room,
+          room: requestedRemoteRoom,
+          sensitivity_labels: remoteIfcRes.outboundLabels,
           text,
           attachments,
           expects_reply: hopInfo.expectsReply,
@@ -312,7 +400,7 @@ export async function dispatchMessage(
         askId,
         replyToId,
         allowBroadcastReplyId,
-        room,
+        room: requestedRemoteRoom,
         hopCount: hopInfo.hopCount,
         maxHops: hopInfo.maxHops,
       },
@@ -342,9 +430,6 @@ export async function dispatchMessage(
     };
   }
 
-  // Ensure sender presence is registered
-  const sender = upsertSession(store.db, { ...senderIdentity, room, status: senderIdentity.status || "idle" });
-
   const broadcast = parseBroadcastTarget(to);
   if (broadcast) {
     if (expectsReply || askId || replyToId || allowBroadcastReplyId) {
@@ -354,15 +439,33 @@ export async function dispatchMessage(
       });
     }
     if (getPendingBroadcastSuppressionsForRecipient(store.db, sender.session_id).length) return filteredBroadcast();
+    const roomRes = evaluateRoomPolicy({ sender, requestedRoom: room, crossRoom, isBroadcast: true });
+    if (!roomRes.allowed) return filteredPolicy(roomRes.reason, roomRes.detail);
+    const delRes = evaluateDelegationPolicy({
+      sender,
+      effectiveRoom: roomRes.effectiveRoom,
+      requestedMaxHops: maxHops,
+    });
+    if (!delRes.allowed) return filteredPolicy(delRes.reason, delRes.detail);
+    const ifcRes = evaluateIfcFlow({
+      db: store.db,
+      sender,
+      effectiveRoom: roomRes.effectiveRoom,
+      isBroadcast: true,
+      allowIfcOverride,
+    });
+    if (!ifcRes.allowed) return filteredPolicy(ifcRes.reason, ifcRes.detail, { missing_labels: ifcRes.missing_labels });
+
+    const effectiveRoom = roomRes.effectiveRoom;
     const broadcastMode = resolveEnvelopeMode({
       deliveryMode: normalizedMode,
       text,
-      room,
+      room: effectiveRoom,
       fromFile,
       isBroadcast: true,
       attachments,
     });
-    const recipients = listSessions(store.db, { room })
+    const recipients = listSessions(store.db, { room: effectiveRoom })
       .filter((candidate) => candidate.session_id !== sender.session_id)
       .filter((candidate) => !broadcast.prefix || candidate.name.normalize("NFKC").toLowerCase()
         .startsWith(broadcast.prefix.normalize("NFKC").toLowerCase()));
@@ -373,8 +476,9 @@ export async function dispatchMessage(
       for (const recipient of recipients) {
         const message = insertMessage(store.db, {
           message_id: crypto.randomUUID(), from_session: sender.session_id, from_name: sender.name,
-          to_session: recipient.session_id, to_name: recipient.name, room, text, attachments,
-          expects_reply: false, hop_count: 1, max_hops: maxHops,
+          to_session: recipient.session_id, to_name: recipient.name, room: effectiveRoom,
+          sensitivity_labels: ifcRes.outboundLabels, text, attachments,
+          expects_reply: false, hop_count: 1, max_hops: delRes.maxHops,
           delivery_status: recipient.harness === "codex" && registry ? "dispatching" : "queued",
           envelope_mode: broadcastMode,
           broadcast_id: broadcastId, is_broadcast: true,
@@ -427,20 +531,47 @@ export async function dispatchMessage(
       return filteredBroadcast();
     }
   }
+
+  const roomRes = evaluateRoomPolicy({ sender, targetSession, requestedRoom: room, crossRoom, isBroadcast: false });
+  if (!roomRes.allowed) return filteredPolicy(roomRes.reason, roomRes.detail);
+  const delRes = evaluateDelegationPolicy({
+    sender,
+    effectiveRoom: roomRes.effectiveRoom,
+    targetRoom: targetSession?.room,
+    requestedMaxHops: maxHops,
+  });
+  if (!delRes.allowed) return filteredPolicy(delRes.reason, delRes.detail);
+  const ifcRes = evaluateIfcFlow({
+    db: store.db,
+    sender,
+    targetSession,
+    effectiveRoom: roomRes.effectiveRoom,
+    isBroadcast: false,
+    allowIfcOverride,
+  });
+  if (!ifcRes.allowed) return filteredPolicy(ifcRes.reason, ifcRes.detail, { missing_labels: ifcRes.missing_labels });
+
   const hop = resolveHopGuard(store, {
     replyToId: effectiveReplyToId,
     askId,
     explicitHopCount,
-    maxHops,
+    maxHops: delRes.maxHops,
     expectsReply,
     markParent: !atomicReplyToId,
   });
   const hopCount = hop.hopCount;
-  const effectiveMaxHops = hop.maxHops;
-  const effectiveExpectsReply = hop.expectsReply;
-  const loopGuardCapped = hop.loopGuardCapped;
+  let effectiveMaxHops = hop.maxHops;
+  let effectiveExpectsReply = hop.expectsReply;
+  let loopGuardCapped = hop.loopGuardCapped;
+  if (sender?.delegation?.max_hops > 0 && effectiveMaxHops > delRes.maxHops) {
+    const capped = applyLoopGuard({ hopCount, maxHops: delRes.maxHops, expectsReply: effectiveExpectsReply });
+    effectiveMaxHops = capped.maxHops;
+    effectiveExpectsReply = capped.expectsReply;
+    loopGuardCapped = loopGuardCapped || capped.loop_guard_capped;
+  }
 
-  const message_id = crypto.randomUUID();
+  const effectiveRoom = roomRes.effectiveRoom;
+  const message_id = messageId || crypto.randomUUID();
   const finalAskId = askId || (effectiveExpectsReply ? `ask-${message_id.slice(0, 8)}` : null);
 
   let msg;
@@ -483,7 +614,7 @@ export async function dispatchMessage(
     const envelopeMode = resolveEnvelopeMode({
       deliveryMode: normalizedMode,
       text,
-      room,
+      room: effectiveRoom,
       fromFile,
       isBroadcast: false,
       attachments,
@@ -496,7 +627,8 @@ export async function dispatchMessage(
     from_name: sender.name,
     to_session: targetSession ? targetSession.session_id : to,
     to_name: targetSession ? targetSession.name : to,
-    room,
+    room: effectiveRoom,
+    sensitivity_labels: ifcRes.outboundLabels,
     text,
     attachments,
     expects_reply: effectiveExpectsReply,
@@ -506,6 +638,7 @@ export async function dispatchMessage(
     envelope_mode: envelopeMode,
     queued_at_relay: queuedAtRelay,
     relayed_at: relayedAt,
+    ...(createdAt !== null && createdAt !== undefined ? { created_at: createdAt } : {}),
     });
     store.db.exec("COMMIT");
   } catch (error) {
@@ -524,6 +657,7 @@ export async function dispatchMessage(
     envelope_mode: msg.envelope_mode,
     delivery: deliveryResult.delivery,
     delivery_detail: deliveryResult.delivery_detail,
+    delivery_strategy: deliveryResult.delivery_strategy,
     accepted_at: deliveryResult.accepted_at ?? null,
     hop_count: hopCount,
     max_hops: effectiveMaxHops,
@@ -542,13 +676,135 @@ function filteredBroadcast() {
   return { ok: false, filtered: true, reason: "broadcast_ping_pong_blocked", delivery: "filtered" };
 }
 
+export function resolveDeliveryStrategy(targetSession, capabilities = [], { ifIdle = false } = {}) {
+  const status = String(targetSession?.status || "idle").toLowerCase();
+  const caps = new Set(Array.isArray(capabilities) ? capabilities : []);
+
+  if (status === "offline") {
+    return {
+      action: "queue",
+      strategy: "offline-queue",
+      allowWorkspaceFallback: false,
+      reason: "queued: target is offline",
+    };
+  }
+
+  if (status !== "idle") {
+    if (ifIdle) {
+      return {
+        action: "queue",
+        strategy: "defer-if-idle",
+        allowWorkspaceFallback: false,
+        reason: `deferred: target is ${status}`,
+      };
+    }
+    if (caps.has("http-webhook")) {
+      return {
+        action: "deliver",
+        strategy: "http-webhook",
+        allowWorkspaceFallback: false,
+        reason: "webhook push while busy",
+      };
+    }
+    if (caps.has("steer") && status !== "awaiting_human") {
+      return {
+        action: "deliver",
+        strategy: "steer",
+        allowWorkspaceFallback: false,
+        reason: "steer active turn",
+      };
+    }
+    if (caps.has("queue-while-busy")) {
+      return {
+        action: "deliver",
+        strategy: "queue-while-busy",
+        allowWorkspaceFallback: false,
+        reason: "transport queue while busy",
+      };
+    }
+    if (caps.has("hook-drain")) {
+      return {
+        action: "queue",
+        strategy: "hook-drain",
+        allowWorkspaceFallback: false,
+        reason: `queued while target is ${status} (awaiting hook-drain)`,
+      };
+    }
+    return {
+      action: "queue",
+      strategy: "watch-only",
+      allowWorkspaceFallback: false,
+      reason: `queued while target is ${status}`,
+    };
+  }
+
+  if (caps.has("http-webhook")) {
+    return {
+      action: "deliver",
+      strategy: "http-webhook",
+      allowWorkspaceFallback: false,
+      reason: "webhook push",
+    };
+  }
+  if (caps.has("agentapi-push")) {
+    return {
+      action: "deliver",
+      strategy: "agentapi-push",
+      allowWorkspaceFallback: true,
+      reason: "agentapi push",
+    };
+  }
+  if (caps.has("steer")) {
+    return {
+      action: "deliver",
+      strategy: "steer",
+      allowWorkspaceFallback: true,
+      reason: "steer idle turn",
+    };
+  }
+  if (caps.has("idle-wake")) {
+    return {
+      action: "deliver",
+      strategy: "idle-wake",
+      allowWorkspaceFallback: true,
+      reason: "harness idle wake",
+    };
+  }
+  if (caps.has("hook-drain")) {
+    return {
+      action: "deliver",
+      strategy: "hook-drain",
+      allowWorkspaceFallback: true,
+      reason: "hook-drain with workspace fallback",
+    };
+  }
+  return {
+    action: "deliver",
+    strategy: "watch-only",
+    allowWorkspaceFallback: true,
+    reason: "watch-only with workspace fallback",
+  };
+}
+
+function filteredPolicy(reason, detail = "", extra = {}) {
+  return { ok: false, filtered: true, reason, detail, delivery: "filtered", ...extra };
+}
+
 async function deliverStoredMessage(store, registry, msg, targetSession, { ifIdle = false } = {}) {
   let delivery = "queued";
   let deliveryDetail = "target offline or pull-only";
+  let deliveryStrategy = "target-missing";
   let acceptedAt = null;
   if (!targetSession) {
     updateDeliveryStatus(store.db, msg.message_id, "queued", { receiptDetail: deliveryDetail });
-    return { message_id: msg.message_id, to: msg.to_name, delivery, delivery_detail: deliveryDetail, accepted_at: null };
+    return {
+      message_id: msg.message_id,
+      to: msg.to_name,
+      delivery,
+      delivery_detail: deliveryDetail,
+      delivery_strategy: deliveryStrategy,
+      accepted_at: null,
+    };
   }
   const unread = countUnread(store.db, { sessionId: targetSession.session_id, name: targetSession.name });
   setSessionUnreadCount(store.db, targetSession.session_id, unread);
@@ -557,11 +813,10 @@ async function deliverStoredMessage(store, registry, msg, targetSession, { ifIdl
     await workspaceRegistry.setBadge(targetSession, unread, { status: targetSession.status });
   }
   const targetCapabilities = registry?.get?.(targetSession.harness)?.capabilities || targetSession.capabilities || [];
-  const canQueueWhileBusy = targetCapabilities.includes("queue-while-busy");
-  if (targetSession.status !== "idle" && (ifIdle || !canQueueWhileBusy)) {
-    deliveryDetail = ifIdle
-      ? "deferred: target is " + targetSession.status
-      : "queued while target is " + targetSession.status;
+  const strategyInfo = resolveDeliveryStrategy(targetSession, targetCapabilities, { ifIdle });
+  deliveryStrategy = strategyInfo.strategy;
+  if (strategyInfo.action === "queue") {
+    deliveryDetail = strategyInfo.reason;
     updateDeliveryStatus(store.db, msg.message_id, "queued", { receiptDetail: deliveryDetail });
   } else if (registry) {
     const mode = msg.envelope_mode || "inline";
@@ -572,7 +827,14 @@ async function deliverStoredMessage(store, registry, msg, targetSession, { ifIdl
     let res;
     try {
       res = await registry.deliver(targetSession, envelope, msg, deliverOpts);
-      if (!res.consumeInbox && res.status !== "woken" && res.status !== "accepted_by_transport" && workspaceRegistry && targetSession.workspace_type) {
+      if (
+        strategyInfo.allowWorkspaceFallback &&
+        !res.consumeInbox &&
+        res.status !== "woken" &&
+        res.status !== "accepted_by_transport" &&
+        workspaceRegistry &&
+        targetSession.workspace_type
+      ) {
         const wsRes = await workspaceRegistry.hostWake(targetSession, envelope, { ifIdle });
         if (wsRes.status === "woken") res = wsRes;
       }
@@ -629,7 +891,14 @@ async function deliverStoredMessage(store, registry, msg, targetSession, { ifIdl
       updateDeliveryStatus(store.db, msg.message_id, "queued", { receiptDetail: deliveryDetail });
     }
   }
-  return { message_id: msg.message_id, to: msg.to_name, delivery, delivery_detail: deliveryDetail, accepted_at: acceptedAt };
+  return {
+    message_id: msg.message_id,
+    to: msg.to_name,
+    delivery,
+    delivery_detail: deliveryDetail,
+    delivery_strategy: deliveryStrategy,
+    accepted_at: acceptedAt,
+  };
 }
 
 export async function readMessageById(
@@ -638,8 +907,11 @@ export async function readMessageById(
   idOrPrefix,
   { peek = false, workspaceRegistry } = {}
 ) {
-  const msg = resolveMessageByPrefix(store.db, idOrPrefix);
   const callerSessionId = identity?.session_id || "";
+  const callerSession = callerSessionId ? getSession(store.db, callerSessionId) : null;
+  assertCanRead(callerSession, "read");
+
+  const msg = resolveMessageByPrefix(store.db, idOrPrefix);
   const callerName = identity?.name || "";
   const isRecipient =
     (msg.to_session && callerSessionId && msg.to_session === callerSessionId) ||
@@ -659,6 +931,15 @@ export async function readMessageById(
   let markedRead = false;
   if (!peek) {
     markedRead = markMessageRead(store.db, msg.message_id, { asAgentFetch: true });
+    if (callerSession) {
+      const taint = normalizeLabels([
+        ...(msg.sensitivity_labels || []),
+        ...getEffectiveRoomLabels(store.db, msg.room),
+      ]);
+      if (taint.length > 0) {
+        addSessionTaintLabels(store.db, callerSession.session_id, taint);
+      }
+    }
     const targetSession = getSession(store.db, msg.to_session || msg.to_name);
     if (workspaceRegistry && targetSession?.workspace_type) {
       await workspaceRegistry.setBadge(targetSession, targetSession.unread_count, { status: targetSession.status });
@@ -673,13 +954,26 @@ export function inspectReceipt(store, idOrPrefix) {
   return getReceiptById(store.db, idOrPrefix);
 }
 
-export function drainInbox(store, identity, { markRead = false } = {}) {
-  const session = identity.name_is_default ? getSession(store.db, identity.session_id) : null;
-  return getUnreadMessages(store.db, {
+export function drainInbox(store, identity, { markRead = false, room, crossRoom = false } = {}) {
+  const session = getSession(store.db, identity.session_id);
+  assertCanRead(session, "drain");
+  const effectiveRoom = crossRoom ? undefined : room || session?.room || identity.room || "global";
+  const messages = getUnreadMessages(store.db, {
     sessionId: identity.session_id,
     name: session?.session_id === identity.session_id ? session.name : identity.name,
     markRead,
+    room: effectiveRoom,
+    crossRoom,
   });
+  if (session && messages.length > 0) {
+    const taint = normalizeLabels(
+      messages.flatMap((m) => [...(m.sensitivity_labels || []), ...getEffectiveRoomLabels(store.db, m.room)])
+    );
+    if (taint.length > 0) {
+      addSessionTaintLabels(store.db, session.session_id, taint);
+    }
+  }
+  return messages;
 }
 
 export async function watchInbox(
@@ -688,6 +982,8 @@ export async function watchInbox(
   { once = true, intervalMs = 250, timeoutMs = 0, signal } = {}
 ) {
   const start = Date.now();
+  const existing = getSession(store.db, identity.session_id);
+  assertCanRead(existing, "watch");
   // Preserve active status/tool/last_activity_at across periodic watcher heartbeats
   const session = upsertSession(store.db, { ...identity, status: "idle", preserve_status: true });
 
@@ -705,7 +1001,8 @@ export async function watchInbox(
   return [];
 }
 
-export function getTail(store, { limit = 20, room } = {}) {
+export function getTail(store, { limit = 20, room, callerSession = null } = {}) {
+  if (callerSession) assertCanRead(callerSession, "tail");
   return tailMessages(store.db, { limit, room });
 }
 

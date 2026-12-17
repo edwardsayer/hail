@@ -83,12 +83,17 @@ export function writeMachines(machines, explicitHome) {
   return filePath;
 }
 
-export function addMachine({ name, ssh, via, relay = false, transport, remoteCmd = "hail connect", explicitHome }) {
+export function addMachine({ name, ssh, via, relay = false, transport, hub, mcp2cli, remoteCmd = "hail connect", explicitHome }) {
   if (!name) throw new Error("Machine name is required.");
-  if (!ssh && !via && !relay) {
-    throw new Error("Specify either --ssh <host>, --via <command>, or --relay.");
+  const requestedTransport = transport ? String(transport).trim() : "";
+  const isMcp = requestedTransport === "mcp" || (Boolean(hub) && !ssh && !via && !relay);
+  if (!ssh && !via && !relay && !isMcp) {
+    throw new Error("Specify either --ssh <host>, --via <command>, --relay, or --transport mcp --hub <hub>.");
   }
-  const effectiveTransport = transport || (relay ? "relay" : via ? "via" : "ssh");
+  if (isMcp && !hub) {
+    throw new Error("Specify --hub <hub> for the mcp transport.");
+  }
+  const effectiveTransport = requestedTransport || (relay ? "relay" : via ? "via" : "ssh");
   const machines = readMachines(explicitHome);
   machines[name] = {
     name,
@@ -96,6 +101,8 @@ export function addMachine({ name, ssh, via, relay = false, transport, remoteCmd
     via: via || null,
     relay: Boolean(relay),
     transport: effectiveTransport,
+    ...(hub ? { hub: String(hub) } : {}),
+    ...(mcp2cli ? { mcp2cli: String(mcp2cli) } : {}),
     remoteCmd,
     status: "configured",
     updatedAt: Date.now(),

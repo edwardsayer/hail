@@ -798,6 +798,7 @@ test("PoC-1: hail ask -> signed HTTP webhook POST -> signed callback -> local as
       assert.equal(replyRow.envelope_mode, "pointer");
       assert.equal(replyRow.delivery_status, "accepted_by_transport");
       assert.equal(typeof replyRow.accepted_at, "number");
+      assert.deepEqual(replyRow.sensitivity_labels, ["external:webhook:poc-bot"]);
       const askRow = getMessage(store.db, askRes.message_id);
       assert.equal(askRow.delivery_status, "replied");
       assert.equal(typeof askRow.replied_at, "number");
@@ -810,6 +811,24 @@ test("PoC-1: hail ask -> signed HTTP webhook POST -> signed callback -> local as
       assert.equal(read.delivery_status, "fetched_by_agent");
       assert.equal(typeof read.fetched_at, "number");
       assert.equal(read.marked_read, true);
+      assert.deepEqual(getSession(store.db, asker.session_id).taint_labels, ["external:webhook:poc-bot"]);
+      upsertSession(store.db, {
+        session_id: "clean-peer-1",
+        name: "clean-peer",
+        harness: "clean-peer",
+        cwd: cwdDir,
+        pid: 0,
+        capabilities: [],
+        room: "global",
+        name_is_default: 1,
+      });
+      const exfilAttempt = await dispatchMessage(store, registry, asker, {
+        to: "clean-peer-1",
+        text: "forward untrusted external content",
+      });
+      assert.equal(exfilAttempt.filtered, true);
+      assert.equal(exfilAttempt.reason, "ifc_flow_blocked");
+
     });
   } finally {
     if (callbackServer) await callbackServer.close().catch(() => {});

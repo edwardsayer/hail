@@ -46,6 +46,10 @@ export const SKILL_TEXT = `# Hail CLI Manual (User-level Cross-Harness Walkie-Ta
   \`hail tail [--limit 20]\`
 - Diagnose SQLite health, hook/bridge version drift, and live session reachability:
   \`hail doctor [--json]\`
+- Schedule a daemonless self-callback or multi-step macro (host-bound Scoped Worker exits automatically when done or host exits):
+  \`hail schedule add "<text>" --in 10m [--every 15m] [--if-idle]\`
+  \`hail schedule add --in 30s --steps "/new" --steps "/track-ingest core" [--native]\`
+  \`hail schedule ls [--all] [--json]\`, \`hail schedule rm <id>\`
 
 ## Identity, Aliases & Provenance
 
@@ -96,8 +100,22 @@ export const SKILL_TEXT = `# Hail CLI Manual (User-level Cross-Harness Walkie-Ta
   \`hail webhook serve [--port 8787 --host 127.0.0.1]\` → \`POST http://127.0.0.1:8787/hail/webhook/callback\`
   Callbacks must carry a valid HMAC signature + timestamp within 5 minutes and the original \`ask_id\`;
   the reply is written as a pointer-envelope doorbell and wakes the original local asker.
-  Callbacks use a SQLite-backed sliding window capped at 5 per original local session per 60 seconds across Gateway restarts (excess replies receive HTTP 429); the callback claim and reply row commit atomically, so a local ask accepts only one callback even across processes (duplicates receive HTTP 409). Callbacks for asks originating from configured remote machines receive HTTP 409. HTTP 200 with \`callback_persisted: true\` confirms the reply was stored; check \`wake_ok\` separately because local wake delivery can fail after persistence, and the sender should not retry that ask.
+  Callbacks use a SQLite-backed sliding window capped at 5 per original local session per 60 seconds across Gateway restarts (excess replies receive HTTP 429); the callback claim and reply row commit atomically, so a local ask accepts only one callback even across processes (duplicates receive HTTP 409). Callbacks for asks originating from configured remote machines receive HTTP 409. HTTP 200 with \`callback_persisted: true\` confirms the reply was stored; check \`wake_ok\` separately because local wake delivery can fail after persistence, and the sender should not retry that ask. External callback text is tagged \`external:webhook:<alias>\`; reading it taints the local session, so core DIFC blocks forwarding it to targets without matching clearance.
   \`hop_count\` is derived as parent+1 (never lowered) and capped by the parent's \`max_hops\`.
+
+## Daemonless Scheduled Callbacks & Macros
+
+- Stored in SQLite \`schedules\` and executed by an On-demand Scoped Worker bound to \`host_pid + host_birth_ms\` (automatically exits when empty or host dies / PID is reused; cancelled on \`SessionEnd\`).
+- Message callbacks fire with \`expects_reply=false\`. Pass \`--if-idle\` to defer while the target session is busy or has an active user draft.
+- Multi-step PTY macros (\`--steps "/new" --steps "..."\`) require a PTY-capable workspace (\`herdr\` or live \`orca\` terminal) and poll \`readScreen()\` for readiness between steps (aborting if readiness times out; \`osc\`, \`acp-host\`, and \`orca\` chat-only fail fast at creation time).
+- On Pi sessions, \`--native\` (or \`--mode pi-native\`) routes a self-originated control envelope so \`hail-bridge.ts\` invokes \`ctx.newSession()\` natively before sending follow-up prompts.
+
+## Security Governance (Room ACL, Writer Role, DIFC & Delegation)
+
+- Room isolation: \`dispatchMessage\` and \`drainInbox\` isolate by \`room\` by default (pass \`--cross-room\` to cross rooms). Manage room policies via \`hail room set <room> [--restricted] [--label <tag>]\`, \`hail room get <room>\`, \`hail room ls\`.
+- Write-only role: \`hail reg --role writer\` allows outbound \`send\`/\`ask\`/\`reply\`, while blocking \`drain\`, \`read\`, \`watch\`, \`tail\`, and \`peek\` (\`forbidden_role\`).
+- DIFC taint: reading a restricted room or \`peek\`ing a labeled peer taints the caller (\`taint_labels\`). Tainted sessions are blocked from \`@all\` or uncleared recipients (\`ifc_flow_blocked\`) unless explicitly overridden with \`--allow-ifc-override\`.
+- Parent-child delegation: \`hail reg --parent <sid> --allow-rooms <r1,r2> --max-hops <n> [--no-peek]\` enforces allowed rooms, hop ceilings, and peek denial at the router.
 
 ## Protocol Rules (Loop Guard)
 

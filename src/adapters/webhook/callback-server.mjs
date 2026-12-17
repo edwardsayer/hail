@@ -1,6 +1,6 @@
 import http from "node:http";
 import { HailError } from "../../errors.mjs";
-import { openStore, getMessage, getSession } from "../../store.mjs";
+import { openStore, getMessage, getSession, normalizeLabels } from "../../store.mjs";
 import { dispatchMessage } from "../../router.mjs";
 import { createHarnessRegistry } from "../harness/registry.mjs";
 import { createWorkspaceRegistry } from "../workspace/registry.mjs";
@@ -92,6 +92,7 @@ export async function ingestWebhookCallback({
   const maxHops = Number(parent.max_hops) > 0 ? Number(parent.max_hops) : 5;
   const expectsReply = Boolean(payload.expects_reply);
 
+  const externalTaintLabel = `external:webhook:${name}`;
   const botIdentity = {
     session_id: botSessionId,
     name: botSession.name || name,
@@ -102,6 +103,8 @@ export async function ingestWebhookCallback({
     room: parent.room || "global",
     status: "idle",
     capabilities: ["http-webhook", "queue-while-busy"],
+    sensitivity_labels: normalizeLabels([...(botSession.sensitivity_labels || []), externalTaintLabel]),
+    taint_labels: normalizeLabels([...(botSession.taint_labels || []), externalTaintLabel]),
     id_source: "config:webhooks.json",
   };
 
@@ -114,6 +117,7 @@ export async function ingestWebhookCallback({
     hopCount,
     maxHops,
     room: parent.room || "global",
+    allowIfcOverride: true,
     atomicReplyToId: parent.message_id,
     callbackRateLimit: {
       targetSession: parent.from_session,

@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { isPeekDisabled, mergeHostHint } from "./adapters/harness/host-identity.mjs";
 import { drainInbox, formatEnvelope, registerAgent, unregisterAgent } from "./router.mjs";
-import { getSession, updateSessionActivity } from "./store.mjs";
+import { cancelSchedulesForOwner, getSession, updateSessionActivity } from "./store.mjs";
 
 const DRAIN_EVENTS = new Set([
   "SessionStart",
@@ -59,14 +59,15 @@ export function resolveHookActivity(event, hookInput = {}) {
 export function runHook(
   store,
   identity,
-  { event, room = "global", interactiveOnly = false, cwd = process.cwd(), env = process.env, hookInput = null, hostHintDir = "" } = {}
+  { event, room, interactiveOnly = false, cwd = process.cwd(), env = process.env, hookInput = null, hostHintDir = "" } = {}
 ) {
   if (!event) throw new Error("Hook event is required (e.g. hail hook SessionStart)");
   if (!SUPPORTED_EVENTS.has(event)) throw new Error(`Unsupported hook event: ${event}`);
 
   if (event === "SessionEnd") {
     const unregistered = unregisterAgent(store, identity.session_id);
-    return { event, messages: [], context: "", registered: false, unregistered, activity: null };
+    const cancelledSchedules = cancelSchedulesForOwner(store.db, identity.session_id, "session_ended");
+    return { event, messages: [], context: "", registered: false, unregistered, cancelled_schedules: cancelledSchedules, activity: null };
   }
 
   let registered = false;
@@ -98,7 +99,11 @@ export function runHook(
     });
   }
 
-  const messages = DRAIN_EVENTS.has(event) ? drainInbox(store, identity, { markRead: true }) : [];
+  const currentSession = getSession(store.db, identity.session_id);
+  const messages =
+    DRAIN_EVENTS.has(event) && currentSession?.role !== "writer"
+      ? drainInbox(store, identity, { markRead: true })
+      : [];
   return { event, messages, context: formatHookContext(messages), registered, unregistered: false, activity };
 }
 
