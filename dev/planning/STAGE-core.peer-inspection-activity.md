@@ -3,7 +3,7 @@ schema_version: 2
 track: core
 tags: [hail, core, wave-2, peek, transcript, liveness, trackman]
 stage: peer-inspection-activity
-status: todo
+status: doing
 worktree: D:\GitDev\hail-wt-core
 branch: feat/core
 authorized_through: local_integration
@@ -17,15 +17,19 @@ depends_on:
 history:
   - "2026-12-17: 自 dev/backlog.md Wave 2 #4 與 peer-inspection 提案轉換立案"
   - "2026-12-17: 使用者核准啟動，轉為 todo 並配賦 feat/core worktree"
+wait_on: external
+wait_release_condition: external: hail-main 將 feat/core 合入 master 或核准本軌操作 master 後執行 finalize 歸檔
+wait_summary: feat/core 已交付驗證通過（68/68），因遵循嚴禁修改 D:\GitDev\hail (master) 工作樹之限制，待 hail-main 整合
+wait_since: 2026-12-17
 ---
 # Stage: core.peer-inspection-activity — 真實活性分離與跨宿主唯讀觀測（`hail peek`）
 
 ## 1. 現況摘要
-- 進度：完成 0；移交 0
-- 當前焦點：已獲使用者核准啟動，待 `hail-core` 於 `D:\GitDev\hail-wt-core`（`feat/core`）接手實作
-- 阻塞：無
-- 下一步：於 `D:\GitDev\hail-wt-core` 執行 `track-ingest` 接手，從 `store.mjs` `last_activity_at`／`status` 分離與 `herdr`/`orca` `readScreen()` 開始實作
-- 最後更新：2026-12-17
+- 進度：完成 6；移交 0
+- 當前焦點：已交付、待整合（`feat/core` `369c19c` 已通過全量測試 68/68，待 `hail-main` 將 `feat/core` 合入 `master` 後完成 finalize 歸檔）
+- 阻塞：無（等待外部合入主線）
+- 下一步：待 `hail-main` 執行 `feat/core --no-ff` 合入 `master`（或核准由本軌合入）後完成 finalize（末輪／`status: done`／歸檔／`TRACK`／commit）
+- 最後更新：2026-12-17（R1）
 
 ## 2. 目標與範圍
 解決 `last_seen_at` 心律心跳與真實工作活動混淆的盲區，並補齊跨宿主唯讀現場觀測能力（`hail peek`）：
@@ -41,14 +45,37 @@ history:
 - `test/` 單元測試與 mock CLI fixture 設計
 
 ## 3. 工項清單
-- [ ] `store.mjs` 擴充 `last_activity_at` / `current_tool` 與 `who --json` 欄位輸出
-- [ ] `pi` bridge、hooks（`claude`/`codex`/`agy`）與 `acp-host` 同步活動狀態與 `transcript_path`
-- [ ] `herdr` / `orca` Workspace Adapter 實作 `readScreen()`（嚴禁回傳人類輸入草稿 `draft`）
-- [ ] Harness `readTranscript()` 32KB 反向尾讀器實作（`pi` / `claude-code` / `codex` / `antigravity`）
-- [ ] `hail peek <target>` CLI 與 `<hail-peek>` 唯讀防注入輸出及 `HAIL_PEEK_DISABLE=1`
-- [ ] 補齊單元與整合測試並通過 `node --test test/*.test.mjs`
+- [x] `store.mjs` 擴充 `last_activity_at` / `current_tool` 與 `who --json` 欄位輸出
+- [x] `pi` bridge、hooks（`claude`/`codex`/`agy`）與 `acp-host` 同步活動狀態與 `transcript_path`
+- [x] `herdr` / `orca` Workspace Adapter 實作 `readScreen()`（嚴禁回傳人類輸入草稿 `draft`）
+- [x] Harness `readTranscript()` 32KB 反向尾讀器實作（`pi` / `claude-code` / `codex` / `antigravity`）
+- [x] `hail peek <target>` CLI 與 `<hail-peek>` 唯讀防注入輸出及 `HAIL_PEEK_DISABLE=1`
+- [x] 補齊單元與整合測試並通過 `node --test test/*.test.mjs`
 
 ## 4. DoD 出口標準
 - `hail peek` 嚴格唯讀，不觸發 `deliver()`／`hostWake()`、不變更對端 `read_at`、不洩漏 `orca` `draft`。
 - 無論目標在 PTY 或無 PTY（ACP / `osc`）環境，皆能誠實回報 `source`（`transcript` / `screen` / `agent-read` / `store-only`）與 `last_activity_at`。
 - `node --test test/*.test.mjs` 全數通過。
+
+## 5. 輪次記錄
+### R1（2026-12-17）：完成 core.peer-inspection-activity 全部實作與驗證（已交付、待整合）
+- 授權依據：2026-12-17 使用者指令核准啟動 `core.peer-inspection-activity`（`authorized_through: local_integration`）；遵循 `TRACK-core.md` 限制（零專案污染、Windows First 無原生編譯、改動 Adapter 前核對 `dev/adapters-status.md`、T3 Code 維持 backlog）及禁止修改 `D:\GitDev\hail`（`master`）工作樹之工作目錄規範。
+- 做了什麼：
+  1. `src/store.mjs` 與 `src/router.mjs`：新增 `sessions.last_activity_at`／`current_tool` 欄位與無痛舊庫遷移，新增 `updateSessionActivity()`／`recordSessionActivity()`，保護 `watchInbox()` 與 `upsertSession()` 心跳不覆寫既有活動狀態，並在 `who --json`／`whoami --json` 輸出 `last_activity_at`、`last_activity_sec`、`current_tool`。
+  2. `src/hooks.mjs`、`src/adapters/harness/`（`host-identity.mjs`、`pi.mjs`、`claude.mjs`、`codex.mjs`、`agy.mjs`）與 `src/adapters/workspace/acp-host.mjs`：加入 `PreToolUse`、`UserPromptSubmit`、`PreInvocation`、`PostToolUse`、`Stop` 活動轉換（含 `AskUserQuestion` / `request_permission` → `awaiting_human`）與 `hosts/<sid>.json` 持久化 `transcript_path`（支援 `HAIL_PEEK_DISABLE=1` 抑制）；`pi` bridge 新增 `agent_start`/`tool_execution_*`/`agent_end`；`acp-host` 新增 `reportHostActivity()`／`reportAcpEvent()`。
+  3. `src/adapters/workspace/`（`herdr.mjs`、`orca.mjs`、`registry.mjs`）：實作 `readScreen()`（`herdr` `hc read`、`orca` 動態解析 connected handle 跑 `terminal read --screen` 且嚴格剝除 `draft` 僅回 `user_draft_present`，並支援 Chat UI `orca agent read`；`acp-host`／`osc` 回報 `unavailable`）。
+  4. `src/transcript.mjs` 與 Harness `readTranscript()`：實作 32KB 反向尾讀 JSONL 解析器（單則截斷 ≤500 字元、容錯壞行），串接 `pi`、`claude-code`、`codex`、`antigravity`。
+  5. `src/peek.mjs` 與 `bin/hail.mjs`：實作嚴格唯讀（`openReadOnlyStore`、不建庫、不改 `read_at`、不呼叫 `deliver`/`hostWake`）之 `hail peek <target> [--screen] [--lines N] [--limit N] [--json]`、`<hail-peek>` 防注入包裹與 `HAIL_PEEK_DISABLE=1` 內容遮蔽。
+  6. 補齊 `test/peer-inspection.test.mjs` 並更新 `test/hail.test.mjs`、`test/install-uninstall.test.mjs`，同步 `dev/adapters-status.md`、`src/skill.mjs`、`skills/hail/SKILL.md`、`dev/specs/hail.architecture.md` 與 `dev/origin-journey.md`。
+- 回合結果：checkpoint
+- 回合出口：continue
+- 證據：diff: repo=D:\GitDev\hail-wt-core (branch=feat/core) base=49c3412 head=369c19c (bin/hail.mjs, src/store.mjs, src/router.mjs, src/hooks.mjs, src/transcript.mjs, src/peek.mjs, src/adapters/, src/skill.mjs, skills/hail/SKILL.md, dev/adapters-status.md, dev/specs/hail.architecture.md, dev/origin-journey.md, test/peer-inspection.test.mjs, test/hail.test.mjs, test/install-uninstall.test.mjs)
+- 證據：command: node --test test/*.test.mjs → PASS (68/68, 0 fail, 0 skipped)
+- 證據：command: node bin/hail.mjs --help && adapters list && workspaces list && --skill → PASS
+- 證據：checkpoint: planning/STAGE-core.peer-inspection-activity.md#1-現況摘要
+- 解除條件：external: hail-main 將 feat/core 合入 master 或核准本軌操作 master 後執行 finalize 歸檔
+- Spec：已同步（dev/adapters-status.md、dev/specs/hail.architecture.md、dev/origin-journey.md、src/skill.mjs、skills/hail/SKILL.md）
+- 續接：6 項工項與 DoD 驗證均已於 `D:\GitDev\hail-wt-core`（`feat/core` `369c19c`）完成；依工作樹隔離限制未修改 `D:\GitDev\hail`（`master`），待整合主線後執行 finalize（末輪／`status: done`／歸檔／`TRACK`／commit）。
+- 下一步：待 `hail-main` 將 `feat/core` 合入 `master`（或核准由本軌執行合入）後完成 finalize 歸檔
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
