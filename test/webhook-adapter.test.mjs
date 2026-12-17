@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { DatabaseSync } from "node:sqlite";
 import { openStore, getMessage, getSession, insertMessage, upsertSession, consumeWebhookCallbackSlot } from "../src/store.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
-import { dispatchMessage, drainInbox, readMessageById } from "../src/router.mjs";
+import { dispatchMessage, drainInbox, getTail, readMessageById } from "../src/router.mjs";
 import { addMachine } from "../src/remote/machines.mjs";
 import {
   addWebhook,
@@ -803,7 +803,16 @@ test("PoC-1: hail ask -> signed HTTP webhook POST -> signed callback -> local as
       assert.equal(askRow.delivery_status, "replied");
       assert.equal(typeof askRow.replied_at, "number");
 
-      // 5) 門鈴 → hail read 推進到 fetched_by_agent
+      // Inspecting the callback body through hail tail must also taint the reader session.
+      assert.deepEqual(getSession(store.db, asker.session_id).taint_labels, []);
+      const tailed = getTail(store, {
+        limit: 20,
+        callerSession: getSession(store.db, asker.session_id),
+      });
+      assert.ok(tailed.some((message) => message.message_id === replyId));
+      assert.deepEqual(getSession(store.db, asker.session_id).taint_labels, ["external:webhook:poc-bot"]);
+
+      // 5) Pointer doorbell → hail read also advances the message receipt.
       const inbox = drainInbox(store, asker);
       assert.equal(inbox.length, 1);
       assert.equal(inbox[0].message_id, replyId);

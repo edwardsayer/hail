@@ -1003,7 +1003,17 @@ export async function watchInbox(
 
 export function getTail(store, { limit = 20, room, callerSession = null } = {}) {
   if (callerSession) assertCanRead(callerSession, "tail");
-  return tailMessages(store.db, { limit, room });
+  const rows = tailMessages(store.db, { limit, room });
+  if (callerSession && rows.length > 0) {
+    const taint = normalizeLabels(
+      rows.flatMap((message) => [
+        ...(message.sensitivity_labels || []),
+        ...getEffectiveRoomLabels(store.db, message.room),
+      ])
+    );
+    if (taint.length > 0) addSessionTaintLabels(store.db, callerSession.session_id, taint);
+  }
+  return rows;
 }
 
 export function recordSessionActivity(store, sessionId, opts = {}) {
