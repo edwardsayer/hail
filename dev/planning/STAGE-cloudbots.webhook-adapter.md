@@ -25,7 +25,7 @@ history:
 wait_on: external
 wait_kind: local_integration
 wait_scope: stage
-wait_release_condition: external: hail-main merges reviewed feat/cloudbots HEAD 3738635 and R5 checkpoint into master
+wait_release_condition: external: hail-main merges source HEAD ca18cc7 (product reviewed rev 3738635) into master
 wait_summary: Webhook adapter, R4 atomic sliding-window guard, and R5 local callback boundary are implemented, reviewed PASS, and all 87 tests pass; awaiting hail-main integration before finalize
 wait_artifact: dev/planning/STAGE-cloudbots.webhook-adapter.md
 wait_since: 2026-12-17
@@ -142,7 +142,7 @@ wait_since: 2026-12-17
 - 授權依據：2026-12-17 使用者原授權 `cloudbots.webhook-adapter`（`authorized_through: local_integration`）；依 R4 reviewer report `tests/cloudbots/cloudbots.webhook-adapter-R4/review.md` 的 P2-1／P2-2 收斂 remote／relay bypass 與 callback response receipt 語意。
 - 做了什麼：`src/adapters/webhook/callback-server.mjs` 對已設定 machine 的 remote asker 明確回 `409 remote_asker_unsupported`，避免 callback 繞過本機 atomic claim／wake-rate cap；成功驗簽並持久化後固定回 HTTP 200、`ok=true`、`callback_persisted=true`，以 `wake_ok`／`delivery` 獨立回報後續本機 Harness delivery，並剝除內部 `delivery_detail`。新增測試覆蓋 remote callback 不寫訊息／slot，以及 local wake failed 時回條仍標示已持久化、保留 rate slot 且不洩漏內部 detail。
 - 回合結果：product
-- 解除條件：external: hail-main merges reviewed feat/cloudbots HEAD 3738635 and R5 checkpoint into master
+- 解除條件：external: hail-main merges source HEAD ca18cc7 (product reviewed rev 3738635) into master
 - 回合出口：external_blocker
 - 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=7ecf5b5 head=3738635 (src/adapters/webhook/callback-server.mjs, test/webhook-adapter.test.mjs, dev/adapters-status.md, dev/specs/hail.architecture.md, dev/origin-journey.md, src/skill.mjs, skills/hail/SKILL.md)
 - 證據：blocker: awaiting hail-main integration of reviewed feat/cloudbots HEAD 3738635; feature code remains isolated from D:\GitDev\hail master
