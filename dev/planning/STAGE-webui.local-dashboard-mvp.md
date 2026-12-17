@@ -3,23 +3,32 @@ schema_version: 2
 track: webui
 tags: [hail, webui, server, cli, local, dashboard]
 stage: local-dashboard-mvp
-status: backlog
+status: doing
+worktree: D:\GitDev\hail-wt-webui
+branch: feat/webui
 specs:
   - specs/hail.architecture.md
   - specs/proposals/message-envelope-and-receipt-proposal.md
+  - specs/webui.dashboard.md
 depends_on:
   - webui.architecture-and-prototype
+authorized_through: local_integration
+authorization_ref: "2026-12-17 17:24 使用者指令「WebUI Prototype v2 檢視鎖定 -- 核准, 核准啟動 webui.local-dashboard-mvp」"
+gates:
+  - "review:reviewer:report_pass"
+  - "drift:agent:drift_clean"
 history:
   - "2026-12-17: 依使用者規劃立案 WebUI 本機 MVP stage"
+  - "2026-12-17: Prototype v2 rev 65bc398b8f54 核准，使用者明確授權啟動 local-dashboard-mvp"
 ---
 # Stage: webui.local-dashboard-mvp — 本機唯讀 WebUI Server（`hail ui`）與即時監控
 
 ## 1. 現況摘要
-- 進度：完成 0；移交 0
-- 當前焦點：待 `webui.architecture-and-prototype` 取得使用者核准原型後啟動
-- 阻塞：依賴 `webui.architecture-and-prototype`
-- 下一步：獲授權轉為 `todo` 後，依鎖定規格實作 `hail ui` 本機 `node:http` 唯讀伺服端與三視圖前端
-- 最後更新：2026-12-17
+- 進度：完成 4；移交 0（工項均已實作，待盲審與主線整合）
+- 當前焦點：唯讀 `hail ui`（API/SSE/三視圖/測試）已實作；待同步 master → 盲審 → 申請序列化 merge 時段 → finalize
+- 阻塞：無（合併主線需向 hail-main 取得序列化時段；push/tag/release 為保留關卡）
+- 下一步：同步最新 master、派盲審 reviewer、完成 drift_clean 並向 hail-main 申請合併時段
+- 最後更新：2026-12-17（R1）
 
 ## 2. 目標與範圍
 將確認通過的原型落地為內建 CLI 子指令 `hail ui [--port <n>] [--host 127.0.0.1] [--open]`：
@@ -32,12 +41,37 @@ history:
 - 靜態資源內嵌方式與回歸測試（`node:http` 本地隨機 port 整合測試）
 
 ## 3. 工項清單
-- [ ] 實作本機唯讀遙測匯聚層與脫敏規則（Zero-write guarantee）
-- [ ] 實作 `hail ui` CLI 子指令與 `node:http` 靜態頁／API／SSE 端點
-- [ ] 落地部署狀態、本機連線拓蹼與訊息傳輸狀態 UI
-- [ ] 補齊 API 唯讀不建庫／不洩密測試與 `node --test test/*.test.mjs` 通過
+- [x] 實作本機唯讀遙測匯聚層與脫敏規則（Zero-write guarantee）：`src/webui/telemetry.mjs`
+- [x] 實作 `hail ui` CLI 子指令與 `node:http` 靜態頁／API／SSE 端點：`src/webui/server.mjs`、`bin/hail.mjs ui`
+- [x] 落地部署狀態、本機連線拓蹼與訊息傳輸狀態 UI：`src/webui/public/`（正式三視圖 Topbar Tabs，無情境切換）
+- [x] 補齊 API 唯讀不建庫／不洩密測試與 `node --test test/*.test.mjs` 通過：`test/webui.test.mjs`（7 tests），全量 94/94
 
 ## 4. DoD 出口標準
 - `hail ui` 在未初始化 `HAIL_HOME` 下仍可安全啟動並誠實顯示空狀態，不建立或修改 `hail.db`。
 - 回應不含敏感 token/secret；三大視圖與已鎖定原型無未授權 UX 漂移。
 - `node --test test/*.test.mjs` 全數通過。
+
+## 5. 輪次記錄
+
+### R1（2026-12-17）：實作唯讀 `hail ui`（API/SSE/三視圖）與整合測試
+- 授權依據：使用者 2026-12-17 17:24 指令「WebUI Prototype v2 檢視鎖定 -- 核准, 核准啟動 webui.local-dashboard-mvp」（記於 MASTER-ledger）；Orca 協調訊息 `msg_04fb00dc4bf1`。限制：嚴格唯讀零寫入 `hail.db`、零敏感 token/secret 外洩、免打包 Native Browser ESM + preact/htm + Inline SVG；`webui.federated-topology-monitor` 維持 backlog；push／tag／發布為保留關卡；全程 `D:\GitDev\hail-wt-webui`（`feat/webui`）。
+- 做了什麼：
+  - 新增 `src/webui/telemetry.mjs`：純讀投影 health／deployment（`runDoctor()` 5s 快取 + `wake_matrix`）／topology（`hosts[]` 四 workspace 容器、`gateway`、`hub`、`cloudbots`、`edges`）／messages（`getTail()`/`inspectReceipt()` + 120cp excerpt + 秘密遮蔽 + `include=body` 最嚴邊界）／loop-guard（`broadcast_suppressions`）／schedules/relays feature-detect；SSE 四通道快照。
+  - 新增 `src/webui/server.mjs`：`node:http` GET/HEAD-only、loopback Host 白名單 421、同源 Origin 403、CSP（importmap hash）/nosniff/no-store、8 條 SSE 上限（503 `stream_limit_reached`）、靜態資源限 `src/webui/public/`、`sqlite_busy` → 503 retryable。
+  - 新增 `src/webui/public/`：正式三視圖（部署狀態／連線拓蹼／訊息傳輸）+ Topbar Tabs + EventSource SSE（無情境切換器）；vendored preact 10.25.4／htm 3.1.1（MIT／Apache-2.0）。
+  - 新增 `bin/hail.mjs ui [--port --host --interval --open --home --json]`（預設 4245、loopback-only、非 loopback 拒絕啟動）。
+  - 新增 `test/webui.test.mjs` 7 tests（空 HAIL_HOME 唯讀、脫敏/受限與 labeled body/零寫入 session 不變、schedules/relays metadata、Host/Origin/method/CSP 護欄、SSE 初始快照與釋放、第 9 條 stream 503、CLI `--port 0 --json`）。
+  - 同步更新 `dev/specs/webui.dashboard.md`（實作現況、delivery_status 值域 `queued_at_relay`、timeline queued 時戳、direct edge `unavailable`、DIFC body 最嚴邊界 A12、receipt_detail `token` 遮蔽）與 `dev/origin-journey.md` 里程碑摘要；報告 `dev/tests/webui/local-dashboard-mvp-R1/report.md`。
+- 回合結果：product
+- 回合出口：continue
+- 證據：diff: repo=hail-wt-webui branch=feat/webui base=2ed837f (src/webui/telemetry.mjs, src/webui/server.mjs, src/webui/public/, bin/hail.mjs, test/webui.test.mjs, dev/specs/webui.dashboard.md, dev/origin-journey.md)
+- 證據：command: `node --test test/webui.test.mjs` → PASS (7/7)
+- 證據：command: `node --test test/*.test.mjs` → PASS (94/94, 12 files)
+- 證據：command: `node --check` 全部新增／修改 JS → PASS
+- 證據：command: CDP headless Chrome（live `hail ui`，3 視圖 + empty store）→ PASS（title `hail ui — 觀測儀表板`、0 console errors）
+- 證據：report: dev/tests/webui/local-dashboard-mvp-R1/report.md
+- Spec：已同步（specs/webui.dashboard.md — §3.4/§3.5/§4.2/§4.3/§5/§8 與實作現況；origin-journey 里程碑摘要）
+- 續接：dev/planning/STAGE-webui.local-dashboard-mvp.md#5-輪次記錄；待同步最新 master（`32e73c1`）→ 派盲審 reviewer → drift_clean → 向 hail-main 申請序列化合併時段 → finalize
+- 下一步：先把最新 master 同步進 `feat/webui`，送獨立 reviewer 盲審（`dev/tests/webui/local-dashboard-mvp-R1/review.md`），通過後記 `審查：PASS｜report:` 與 `漂移清單：none (compared: 65bc398b8f54..<rev>)`，再向 hail-main 申請 master 合併時段並完成 finalize（歸檔／TRACK／commit）
+<!-- track-next:1 -->
+<!-- track-exit:1 -->

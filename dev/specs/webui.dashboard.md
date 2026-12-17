@@ -5,6 +5,7 @@ superseded_by: []
 history:
   - "2026-12-17: 建立 WebUI 觀測儀表板規格草案（唯讀 JSON/SSE API、隱私脫敏規則、三視圖資訊架構與原型基準）"
   - "2026-12-17: Prototype v2 回饋：Topbar 頁籤版面、三區星狀拓蹼（Client hosts ↔ Cloud Hub ↔ Cloudbots）、Hybrid Local Gateway 邊界"
+  - "2026-12-17: 依核准 Prototype v2 實作 hail ui（src/webui/telemetry.mjs、server.mjs、public/ 三視圖、bin/hail.mjs ui、test/webui.test.mjs）"
 ---
 # webui.dashboard — Hail 唯讀觀測儀表板（API 契約、隱私邊界與資訊架構）
 
@@ -209,10 +210,10 @@ sessions（不再有跨欄的 session→harness／session→workspace 邊），e
 - **hub**：Cloud Relay Hub；MVP 固定 `available:false` + `reason`（Wave 4／`remote.mcp2cli-transport` 前）。`cursor` 在不可用時 `null`。
 - **cloudbots**：固定四節點 — `Webhook`（HTTP Webhook）、`OpenAI Dot (MCP Events)`、`Claude Duet (MCP Tasks)`、`Muse Bot`（polling）；MVP 固定 `available:false` + `reason`。
 - **edges**：三類：
-  - `host→hub`（`kind:"relay"`）：`status` 依主機離線→`offline`；hub 可用且 gateway ok→`active`；其餘→`unavailable`；`label` 於 `active` 為 `cursor <c>`、於離線且有 queue 時為 `queued_at_relay ×N`、其餘空字串。
+  - `host→hub`（`kind:"relay"`）：`status` 依主機離線→`offline`；Hub 可用且 Gateway `ok`→`active`；其餘→`unavailable`；`label` 於 `active` 為 `cursor <c>`、於離線且有 queue 時為 `queued_at_relay ×N`、其餘空字串。
   - `hub→cloudbot`（`kind:"serves"`）：`status` 依 cloudbot `available`；`label` 為 protocol。
-  - `host↔host`（`kind:"direct"`）：主機間 `ssh`／`via` 直連（來自 machines 配置），`transport_kind`、`status` ∈ `active`｜`offline`。
-  - `status` 值域：`active`（線色 ok）、`offline`（虛線）、`unavailable`（虛線，未實作）。
+  - `host↔host`（`kind:"direct"`）：主機間 `ssh`／`via` 直連配置，`transport_kind`，`status` ∈ `active`｜`offline`｜`unavailable`。MVP 不維護長連線在線表，僅由 `machines.json` 看見設定時回 `unavailable` 虛線；未來 Gateway 提供 live tunnel presence 才回 active/offline。
+  - `status` 值域：`active`（線色 ok）、`offline`（虛線）、`unavailable`（虛線，未實作或只有設定無即時狀態）。
 - **sources**：`sessions`／`machines`／`relays`／`schedules`／`cloudbots`，值域 `ok|empty|unavailable`（`empty` = 來源可讀但 store 尚未建立且無資料；不影響 HTTP 200）。
 - **降級契約**：即使 `hub.available:false` 或 `cloudbot.available:false`，edges 仍必須完整產出（`status:"unavailable"`），前端以 `.edge-unavailable` 虛線呈現；不得因未實作而省略連線、也不得假裝 `active`。
 
@@ -246,7 +247,7 @@ sessions（不再有跨欄的 session→harness／session→workspace 邊），e
   "text_excerpt": "請檢查 webui 規格…", "text_withheld": false }
 ```
 
-- `delivery_status` 值域（來自 DB）：`sent`、`queued`、`woken`、`dispatching`、`accepted_by_transport`、`read`、`fetched_by_agent`、`replied`、`failed`。
+- `delivery_status` 值域（來自 DB）：`sent`、`queued`、`queued_at_relay`、`woken`、`dispatching`、`accepted_by_transport`、`read`、`fetched_by_agent`、`replied`、`failed`。`queued_at_relay` 配合 `queued_at_relay` 時戳表示訊息仍在本地 relay 型 machine 佇列等待 peer 連線。
 - `loop_guard_budget`：`hop_count >= max_hops` → `"exhausted"`，否則 `"ok"`。
 - `text_excerpt`／`text_withheld`：見 §4.2。`text` 欄位只在 `include=body` 且非受限房時出現。
 - `receipt_detail` 套用 §4.2 的秘密遮蔽。
@@ -254,7 +255,7 @@ sessions（不再有跨欄的 session→harness／session→workspace 邊），e
 
 #### 3.5 `GET /api/v1/messages/{id}`
 
-`{id}` 可為 `message_id`、`ask_id`、`broadcast_id` 或唯一前綴（沿用 `getReceiptById()` 的解析）。找不到 → `404 not_found`；前綴不唯一 → `409 ambiguous_id`（`matches: [...]`）。
+- `{id}` 可為 `message_id`、`ask_id`、`broadcast_id` 或唯一前綴（沿用 `getReceiptById()` 的解析）。可附 `?include=body`，但仍受 §4.2 sensitivity／room policy 規則約束。找不到 → `404 not_found`；前綴不唯一 → `409 ambiguous_id`（`matches: [...]`）。
 
 ```json
 { "kind": "message",
@@ -268,7 +269,7 @@ sessions（不再有跨欄的 session→harness／session→workspace 邊），e
   ] }
 ```
 
-- `timeline` 固定五階（canonical 順序）：`sent`（`created_at`）→ `queued`（無獨立時間戳，`at:null`）→ `accepted_by_transport`（`accepted_at`）→ `fetched_by_agent`（`fetched_at`）→ `replied`（`replied_at`）。`reached` 以對應時間戳非 null 判定；`queued` 以 `delivery_status === "queued"` 判定。
+- `timeline` 固定五階（canonical 順序）：`sent`（`created_at`）→ `queued`（若為 `queued_at_relay` 使用該時間戳；一般 queued 無獨立時間戳）→ `accepted_by_transport`（`accepted_at`）→ `fetched_by_agent`（`fetched_at`）→ `replied`（`replied_at`）。`reached` 以對應時間戳非 null 判定；queued 在 `delivery_status` 為 `queued`／`queued_at_relay` 時視為 reached。Relay metadata `queued_at_relay`／`relayed_at` 另隨回條欄位呈現，不擴充本機五階狀態機。
 - 廣播：回 `kind: "broadcast"`，欄位 `broadcast_id`、`from_session`、`from_name`、`room`、`created_at`、`total`、`status_counts`、`recipients`（每筆同 3.4 單筆欄位，含 timeline？**不含**，recipients 為 3.4 單筆投影）；`loop_guard` 以 `suppressions` 另列（§3.6）。
 - `GET /api/v1/messages/{id}` 的 `receipt` 與 `recipients[]` 同樣受 §4 脫敏。
 
@@ -335,7 +336,7 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
 #### 4.2 訊息內文邊界與秘密遮蔽
 
 - **預設（`include=summary`）**：每筆訊息只回 `text_excerpt`。產生方式：空白／換行摺疊為單一空格 → 套用秘密遮蔽（見下）→ 取前 **120 個 Unicode code point**，超過以 `…` 截尾。回應**不含** `text` 欄位。
-- **`include=body`**：只在 `room === "global"` 時額外回 `text`（完整原文，仍套秘密遮蔽）。非 `global` 房（受限房，含未來 DIFC 受限 room）即使帶 `include=body` 也不回 `text`／`text_excerpt`：`text_withheld: true`、`text_excerpt: null`。
+- **`include=body`**：只在 `room === "global"` 且訊息的 `sensitivity_labels` 為空時額外回 `text`（完整原文，仍套秘密遮蔽）。非 `global` 房、`room_acl.restricted=true`、room policy 有 sensitivity labels，或訊息本身帶 sensitivity labels 時，即使帶 `include=body` 也不回正文：`text_withheld: true`、`text_excerpt: null`。這是因 WebUI 沒有 DIFC clearance context，敏感內容採最嚴顯示邊界。
 - `text_withheld` 為每筆訊息必帶 boolean：`true` 表示內文未提供。
 - **秘密遮蔽次序**（套用於 `text_excerpt`、`text`、`receipt_detail`）：
 
@@ -351,8 +352,8 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
 
 #### 4.3 房間分級
 
-- `room === "global"`：預設公開房，內文可依 `include=body` opt-in 顯示。
-- 其餘任何 room：一律視為受限房（預設最嚴），只回 metadata，永不回 body 欄位，直到 Wave 3 的房間分級契約落地再擴充白名單。
+- `room === "global"` 且無 sensitivity labels：預設公開房，內文可依 `include=body` opt-in 顯示。
+- 其餘任何 room／帶 sensitivity labels 的訊息：一律視為受限資料（預設最嚴），只回 metadata，永不回 body 欄位；WebUI 不推導／持有 room clearance。
 
 #### 4.4 遠端主機與路徑
 
@@ -455,8 +456,9 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
 - **A7 零寫入**：完成一次全端點快照＋3 個 SSE tick 後，DB 檔案 mtime／WAL 內容與 `sessions.status` 未被本伺服器改動（尤其不得把 stale session 標成 offline）。
 - **A8 降級**：無 `schedules` 表時 `/api/v1/schedules` 回 `available:false` 與 `reason`；注入含 `schedules` 表的 fixture DB 後回 `items[]`。無 `relays/` 時 `/api/v1/relays` 同理。
 - **A9 回歸**：`node --test test/*.test.mjs` 全數通過（新增測試覆蓋 A1–A8）。
-- **A10 拓蹼 v2 形狀**：`/api/v1/topology` 回傳 `hosts[]`（`this-host` 固定存在，含四個 `workspaces[]` 容器與 `sessions[]`）、`hub`、`cloudbots[4]`、`edges[]`（每 host 一條 `relay`、每 cloudbot 一條 `serves`、host 直連 `direct`）；`edges` 的端點必命中文中 id。`gateway.present:false` 的 host 亦必須出現 `relay` 邊（`status` 為 `unavailable`／`offline`）；MVP 下 `hub.available` 與 `cloudbot.available` 為 `false` 但 edges 與節點仍完整出現。無 `gateway.json` 時 `gateway.present:false` 且不得建立該檔。
+- **A10 拓蹼 v2 形狀**：`/api/v1/topology` 回傳 `hosts[]`（`this-host` 固定存在，含四個 `workspaces[]` 容器與 `sessions[]`）、`hub`、`cloudbots[4]`、`edges[]`（每 host 一條 `relay`、每 cloudbot 一條 `serves`、host 直連 `direct`）；`edges` 的端點必命中文中 id。`gateway.present:false` 的 host 亦必須出現 `relay` 邊；MVP direct edge 因只有 `machines.json` 設定、沒有 tunnel presence 而標 `unavailable`；MVP 下 `hub.available` 與 `cloudbot.available` 為 `false` 但 edges 與節點仍完整出現。無 `gateway.json` 時 `gateway.present:false` 且不得建立該檔。
 - **A11 無原始 via 外洩**：回應不含 machines 的 raw `via` 字串、`remoteCmd` 或 gateway 內部欄位鍵（遞迴掃描鍵名與值）。
+- **A12 DIFC body 最嚴邊界**：`room_acl.restricted=true`、room sensitivity labels 非空，或訊息 `sensitivity_labels_json` 非空時，`include=body` 仍不回 `text`；API 僅回 `text_withheld:true` 與 `text_excerpt:null`。
 
 ---
 
@@ -465,7 +467,7 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
 1. **欄位沿用 DB／CLI snake_case 而不造 DTO**：讓 `who --json`、`msg --json`、`doctor --json` 與 WebUI API 共用同一詞彙，降低語意漂移；前端直接吃同名欄位。
 2. **不呼叫 `listSessions()` 而自組唯讀投影**：`listSessions()` 會把 stale session 寫成 `status='offline'`，違反零寫入保證（§1.2 #2）。遙測層另建純讀投影（`SELECT` + `evaluateSessionLiveness`）。重訪條件：若上游把 `listSessions` 拆成唯讀版／寫入版。
 3. **SSE＋輪詢指紋，不用 WAL hook／DB trigger**：不需 SQLite 擴充或寫入；本機規模（數百訊息）整快照比對足夠，且能以 `Last-Event-ID` 重連重送。重訪條件：訊息量使快照比對成本明顯（>10k 列）時，改以增量查詢（`rowid > last`）並仍保持唯讀。
-4. **`include=body` 僅對 `global` 房生效、預設只給受控摘要**：滿足「嚴格唯讀且不洩漏高敏內文」的產品限制；受限房未來由 Wave 3 分級契約決定。
+4. **`include=body` 僅對 `global` 且無 sensitivity labels 的訊息生效、預設只給受控摘要**：WebUI 不持有 DIFC clearance context，因此 room policy restricted／label 或 message taint 時保持 metadata-only，不以 UI 查詢繞過 `src/policy.mjs` 的資訊流邊界。
 5. **整體 vendored preact／htm（Pin 版本）而非 CDN**：零網路、零 bundler、可重現自檢；MIT 授權、總大小 < 20 KB。重訪條件：專案願引入打包工具時。
 6. **預設埠 4245（HAIL mnemonic）且只綁 loopback**：本機觀測面板不應曝露到區網；`--port 0` 供測試與自動化。
 7. **即時 Loop Guard 攔截不落盤 → 不做假資料**：MVP 只呈現 suppression 現況與 hop 預算（§3.6）；不為了 UI 好看而在伺服器端寫入事件表。想持久化攔截稽核，須走 Wave 3 診斷規格決策。
@@ -478,15 +480,20 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
 
 ## 實作現況與限制
 
-- **建立日期**：2026-12-17；基線 commit `49c3412`（`feat/webui` worktree `D:\GitDev\hail-wt-webui`）。
-- **已存在**：本文（規格草案，已含 Prototype v2 的資訊架構契約）；互動原型 `dev/prototypes/webui-dashboard/`（v2 確定性自檢 **160/0**、headless Chrome 12/12 視圖×情境渲染通過、0 console errors；待使用者重新鎖定 `approved_rev`）。
-- **未實作**：`hail ui` 伺服器本體（`webui.local-dashboard-mvp`）；`schedules` 表（`core.scheduled-callback-macro`，Wave 2）；relay cursor（`remote.transport-abstraction`／`remote.mcp2cli-transport`）；Cloudbots（`cloudbots.*`）。因此 §3.7 兩端點與 topology 的 hub／cloudbot 節點在 MVP 以 `available:false` 誠實降級。
+- **建立日期**：2026-12-17；基線 commit `49c3412`（`feat/webui` worktree `D:\GitDev\hail-wt-webui`）；MVP 已於 `feat/webui` 實作並通過 `test/webui.test.mjs`（7 項）與全量 `node --test test/*.test.mjs`（94/94）。
+- **已存在**：
+  - 本文（`status: draft`；已含 Prototype v2 資訊架構契約與 MVP 實作驗收）。
+  - 互動原型 `dev/prototypes/webui-dashboard/`（v2 rev `65bc398b8f54` 已由使用者鎖定；自檢 160/0、headless Chrome 12/12 視圖×情境、0 console errors）。
+  - `hail ui` 唯讀伺服器：`src/webui/telemetry.mjs`（唯讀投影、脫敏、迴圈防護、SSE 快照）、`src/webui/server.mjs`（`node:http` GET/HEAD、Host/Origin/CSP 護欄、8 條 SSE 上限）、`src/webui/public/`（正式三視圖 Topbar Tabs 前端；vendored preact/htm；無情境切換器）、`bin/hail.mjs ui [--port --host --open --interval --home]`、`test/webui.test.mjs`。
+  - `deployment` 投影直接呼叫 `runDoctor()`（5 秒快取）；`topology` 自建唯讀 `SELECT` + `evaluateSessionLiveness()`（不呼叫 `listSessions()`）；`messages`/`messages/{id}` 使用 `getTail()`／`inspectReceipt()` 後投影；`loop-guard` 讀 `broadcast_suppressions`。
+  - 安全邊界：`include=body` 僅在 `global`、room policy 非 restricted、且訊息無 `sensitivity_labels` 時回全文；`text_excerpt` 固定 120 code point + 秘密遮蔽；machines raw `via`／`remoteCmd`、hosts hint `csrf_token`/`ls_address`、gateway 內部欄位皆不外洩。
+- **未實作／仍待後續 stage**：`schedules` 表（`core.scheduled-callback-macro`）——有表時 `/api/v1/schedules` 回 metadata items，無表回 `available:false`；`relays/` cursor 檔案（`remote.mcp2cli-transport`）——有檔時 `/api/v1/relays` 回 `{hub,last_cursor,updated_at}`；`hub`／`cloudbots` 節點在 MVP 仍 `available:false` 並以虛線呈現（`cloudbots.*`、`remote.cloud-relay-hub`）；Local Gateway process 尚未實作，`~/.hail/gateway.json` 存在時僅投影衍生欄位。
 - **已知限制**：
   - 廣播即時攔截事件未落盤 → Loop Guard 面板僅呈現 suppression＋hop 預算（§3.6）。
-  - 遠端 presence 尚未交換（`adapters-status.md` 缺口 #6）→ MVP 的 remote host 只能顯示 `configured`，`reachable:null`；目標態則由選配 Local Gateway 提供 host presence／cursor／queued_at_relay。
+  - 遠端 host 由 `machines.json` 只看得到 configured；MVP 的 direct edge 一律 `unavailable` 虛線（無 tunnel presence）。
   - `wake_matrix` 的 `claude-code × orca/osc` 為靜態最強保證；活躍 `asyncRewake` waiter 造成的 runtime `push` 以 `deployment.sessions[].mode` 表達。
-  - 尚未有正式 `hail ui` API／SSE 實機測試；A1–A11 屬 `webui.local-dashboard-mvp` 的實作驗收，原型 headless Chrome 只證明前端 fixture 渲染。
-- **驗證證據位置**：原型自檢輸出見 `webui.architecture-and-prototype` stage 末輪 `證據：command:`。
+  - A1–A12 已由 `test/webui.test.mjs` 覆蓋（7 tests：A1/A2/A3/A4/A5/A7/A8/A10/A11/A12 + SSE A6 + 第 9 條 stream + CLI 啟動）；未有真正 `Last-Event-ID` delta 或外部 Hub 實機測試。
+- **驗證證據位置**：`dev/tests/webui/local-dashboard-mvp-R1/`（本輪報告）與 `webui.local-dashboard-mvp` stage 末輪 `證據：command:`。
 
 ---
 
@@ -494,6 +501,6 @@ Loop Guard 觀測面：廣播回覆抑制現況（`broadcast_suppressions` 唯�
 
 1. **Hybrid Local Gateway 實作契約**：已確認方向為本機內部協作維持無 Daemon 直連 SQLite WAL；遠端 `ssh`/`via`/`mcp2cli` 連線池、Webhook callback 與 WebUI 狀態投影收進一個**選配 Local Gateway**。Gateway process、設定儲存與 lifecycle 尚待對應實作 stage 規劃；WebUI DTO 先固定 `present/status/cursor/queued_at_relay`，MVP 本機 UI 不依賴 Gateway。
 2. **持久化 Loop Guard 攔截稽核**：是否在 Wave 3（`security-governance-and-diagnostics`）新增 `audit_events` 表，讓 UI 能列出 `broadcast_ping_pong_blocked` 等即時攔截；需該 track 授權後決定。
-3. **跨機 presence 交換**：等 `remote.*`／Gateway presence 落地；在那之前 MVP 拓蹼只畫已配置主機，`reachable:null`。
+3. **跨機 presence 交換**：等 `remote.*`／Gateway presence 落地；在那之前 MVP 拓蹼只畫已配置主機。
 4. **`schedules`／`relays` payload 細節**：對應 stage 實作時回填 §3.7 與 §3.3 的欄位；`payload_json` 類內文仍受 §4.2 邊界。
 5. **多 Hub／多房分級**：Wave 3 DIFC 房間分級落地後，擴充 §4.3 的白名單與可見性規則。

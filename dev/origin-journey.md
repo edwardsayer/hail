@@ -86,4 +86,5 @@
   - Wave 2 真實活性分離與跨宿主唯讀觀測（2026-12-17）：分離 `last_seen_at` 心跳與 `last_activity_at`／`current_tool`（由 `pi` bridge、hooks 與 `acp-host` 同步），並落地跨 Harness 32KB 反向 `readTranscript()`、`herdr`/`orca` `readScreen()`（過濾 `draft`）及 `<hail-peek>` 唯讀防注入 `hail peek` CLI。
   - Wave 4 出站 Webhook Bot 介接（2026-12-17）：新增 `webhook` Harness Adapter（`~/.hail/webhooks.json` 節點設定、`hail webhook add|ls|rm|serve`）、HMAC-SHA256 出站簽章與 `accepted_by_transport`／`failed` 回條映射，以及可嵌入選配 Local Gateway 的 loopback callback 端點（HMAC 驗簽、`ask_id` 對帳、Pointer Envelope 門鈴與 hop Loop Guard）；PoC-1 以模擬 HTTP Webhook Bot 完成 `hail ask` → 簽章 POST → 簽章 callback → 喚醒原發訊視窗的閉環。
   - Wave 3 Router 安全治理與 Trace 不變性驗證（2026-12-17）：新增 `src/policy.mjs` 與 `room_acl` 實作預設 Room 隔離（`--cross-room`）、`--role writer` 唯寫角色、DIFC `taint_labels` 防 `@all` 外洩（`ifc_flow_blocked`／`--allow-ifc-override`）與父子委託約束（`--parent`／`--allow-rooms`／`--max-hops`／`--no-peek`），並以隨機交錯狀態機 Trace 測試驗證全系統不變性。
-- 驗證基線：`node --test test/*.test.mjs`（10 支測試檔，87/87 通過）
+  - 本機唯讀 WebUI 觀測儀表板（2026-12-17）：鎖定 Prototype v2（Topbar Tabs、三區星狀主機↔Cloud Hub↔Cloudbots 拓蹼、Workspace 容器包覆 Agents、選配 Local Gateway 邊界）後，落地 `hail ui`：`node:http` + SSE、`openReadOnlyStore()`／`runDoctor()`／`inspectReceipt()` 純讀投影、嚴格脫敏（`csrf_token` 不外洩、受限/敏感訊息 `include=body` 仍 withheld）與零寫入保證；前端只讀 API 驅動，無原型情境切換器。
+- 驗證基線：`node --test test/*.test.mjs`（12 支測試檔，94/94 通過）
