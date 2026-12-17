@@ -168,6 +168,7 @@ Global Options:
   --port <n>               With webhook serve: listen port (default 8787)
   --db <path>              With hub serve: SQLite path (default <home>/hub.db)
   --ttl-ms <ms>            With hub serve: message TTL in ms (default 7 days)
+  --mcp-token-env <ENV>    With hub serve: env var holding the MCP bearer token (default HAIL_HUB_MCP_TOKEN)
   --if-idle                With send/schedule: defer until target is idle (and no user draft)
   --in <duration>          With schedule add: one-shot delay (e.g. 10s, 15m, 1h30m)
   --every <duration>       With schedule add: repeating interval (e.g. 5m, 1h)
@@ -292,6 +293,7 @@ async function main() {
       open: { type: "boolean", default: false },
       db: { type: "string" },
       "ttl-ms": { type: "string" },
+      "mcp-token-env": { type: "string" },
       subscribe: { type: "string" },
       peer: { type: "string" },
       as: { type: "string" },
@@ -562,11 +564,21 @@ async function main() {
         host: values.host || "127.0.0.1",
         port: values.port !== undefined ? Number(values.port) : 8787,
         ttlMs: values["ttl-ms"] !== undefined ? Number(values["ttl-ms"]) : undefined,
+        mcpToken:
+          values["mcp-token-env"] !== undefined
+            ? process.env[String(values["mcp-token-env"])] || ""
+            : undefined,
       });
       output(
-        { url: hub.url, host: hub.host, port: hub.port, db_path: hub.dbPath },
+        {
+          url: hub.url,
+          host: hub.host,
+          port: hub.port,
+          db_path: hub.dbPath,
+          mcp_auth: hub.mcpToken ? "bearer" : "none",
+        },
         values.json,
-        (info) => `hail-hub listening on ${info.url} (db=${info.db_path}; Ctrl+C to stop)`
+        (info) => `hail-hub listening on ${info.url} (db=${info.db_path}, mcp_auth=${info.mcp_auth}; Ctrl+C to stop)`
       );
       await new Promise((resolve) => {
         const stop = () => {

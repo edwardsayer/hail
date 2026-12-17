@@ -25,10 +25,13 @@ import {
  *   - Tools：`room_send` / `room_fetch` / `room_ack`（`tools/list` + `tools/call`）
  *   - `io.modelcontextprotocol/events`（SEP-3415）：`list` / `poll` / `stream` / `subscribe` / `unsubscribe`
  *     + `heartbeat`（輕量 Hub 成員心跳）
- *   - `io.modelcontextprotocol/tasks`：`get` / `update` / `list`（ask 建立 pending task、回覆送達 completed）
+ *   - `io.modelcontextprotocol/tasks`：`get` / `update` / `list` / `wait`
+ *     （ask 建立 pending task、回覆送達 completed；`wait` 為長等待，直到 terminal 或 timeout）
  */
 
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
+export const HUB_TASK_TERMINAL_STATUSES = new Set(["completed", "failed", "canceled", "timeout"]);
+export const HUB_TASK_STATUSES = new Set(["pending", "in_progress", "completed", "failed", "canceled", "timeout"]);
 
 export const HUB_TOOL_DEFINITIONS = [
   {
@@ -229,6 +232,9 @@ export function createHubProtocol({
       case "io.modelcontextprotocol/tasks/update": {
         const taskId = params.task_id || params.taskId;
         if (!taskId) throw new RpcError(-32602, "tasks/update requires 'task_id'");
+        if (params.status !== undefined && params.status !== null && !HUB_TASK_STATUSES.has(String(params.status))) {
+          throw new RpcError(-32602, `tasks/update invalid status: ${params.status}`);
+        }
         const task = updateHubTask(db, taskId, {
           status: params.status,
           result: params.result,
@@ -240,6 +246,25 @@ export function createHubProtocol({
       case "io.modelcontextprotocol/tasks/list": {
         const tasks = listHubTasks(db, { status: params.status || "" });
         return { ok: true, tasks };
+      }
+      case "io.modelcontextprotocol/tasks/wait": {
+        const taskId = params.task_id || params.taskId;
+        if (!taskId) throw new RpcError(-32602, "tasks/wait requires 'task_id'");
+        const timeoutMs = Math.max(0, Math.min(60000, Number(params.timeout_ms ?? params.timeoutMs ?? 25000) || 0));
+        const pollMs = Math.max(10, Math.min(1000, Number(params.poll_ms ?? params.pollMs ?? 50) || 50));
+        const startedAt = Date.now();
+        const deadline = startedAt + timeoutMs;
+        for (;;) {
+          const task = getHubTask(db, taskId);
+          if (!task) throw new RpcError(-32004, `task_not_found: ${taskId}`, { code: "task_not_found" });
+          if (HUB_TASK_TERMINAL_STATUSES.has(task.status)) {
+            return { ok: true, task, timed_out: false, waited_ms: Date.now() - startedAt };
+          }
+          if (timeoutMs === 0 || Date.now() >= deadline) {
+            return { ok: true, task, timed_out: true, waited_ms: Date.now() - startedAt };
+          }
+          await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, Math.max(1, deadline - Date.now()))));
+        }
       }
 
       case "io.modelcontextprotocol/rooms/peek": {
