@@ -1,6 +1,6 @@
 # `hail` 專案緣起與架構演進歷程
 
-最後更新：2026-12-15  
+最後更新：2026-12-17  
 主討論來源：Antigravity 對話 `71221ae4-8ccb-4f3c-b254-1bcf41b0355f`（2026-11-14 ～ 2026-12-15，工作目錄 `D:\GitDev\agent-coder`），並彙整獨立建倉後 `D:\GitDev\hail`（12/02 ～ 12/08）之架構實作與 PoC 紀錄。
 
 ---
@@ -83,4 +83,7 @@
   - `dev/adapters-status.md`：各 harness／workspace adapter 實作現況、喚醒能力與已知缺口
   - `dev/backlog.md`：Squad 三項 CLI 改進落實摘要與 Codex CLI `codex queue` PoC 驗收紀錄
   - Wave 1 契約定型與診斷基線落地（2026-12-16）：區分 `inline` 與 `pointer` 門鈴邊界（`--delivery` / `hail read [--peek]`）、建立 `accepted_at` / `fetched_at` 多階段回條與唯讀 `hail msg <id>`、補齊嚴格唯讀 `hail whoami --json` 與 `who --json`（`name_base` / `alive` / `liveness_source`）及 `--json` 結構化錯誤，並新增 `hail doctor` 檢查 SQLite 健康、hook/bridge 版本漂移與在線 Session 可達性。
-- 驗證基線：`node --test test/*.test.mjs`（6 支測試檔，63/63 通過）
+  - Wave 2 真實活性分離與跨宿主唯讀觀測（2026-12-17）：分離 `last_seen_at` 心跳與 `last_activity_at`／`current_tool`（由 `pi` bridge、hooks 與 `acp-host` 同步），並落地跨 Harness 32KB 反向 `readTranscript()`、`herdr`/`orca` `readScreen()`（過濾 `draft`）及 `<hail-peek>` 唯讀防注入 `hail peek` CLI。
+  - Wave 4 出站 Webhook Bot 介接（2026-12-17）：新增 `webhook` Harness Adapter（`~/.hail/webhooks.json` 節點設定、`hail webhook add|ls|rm|serve`）、HMAC-SHA256 出站簽章與 `accepted_by_transport`／`failed` 回條映射，以及可嵌入選配 Local Gateway 的 loopback callback 端點（HMAC 驗簽、`ask_id` 對帳、Pointer Envelope 門鈴與 hop Loop Guard）；PoC-1 以模擬 HTTP Webhook Bot 完成 `hail ask` → 簽章 POST → 簽章 callback → 喚醒原發訊視窗的閉環。
+  - Wave 3 Router 安全治理與 Trace 不變性驗證（2026-12-17）：新增 `src/policy.mjs` 與 `room_acl` 實作預設 Room 隔離（`--cross-room`）、`--role writer` 唯寫角色、DIFC `taint_labels` 防 `@all` 外洩（`ifc_flow_blocked`／`--allow-ifc-override`）與父子委託約束（`--parent`／`--allow-rooms`／`--max-hops`／`--no-peek`），並以隨機交錯狀態機 Trace 測試驗證全系統不變性。
+- 驗證基線：`node --test test/*.test.mjs`（10 支測試檔，87/87 通過）

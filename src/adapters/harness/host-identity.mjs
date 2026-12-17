@@ -44,19 +44,59 @@ export function hostHintFileName(sessionId) {
   return `${String(sessionId || "unknown").replace(/[^A-Za-z0-9._-]/g, "_")}.json`;
 }
 
+export function isPeekDisabled(env = process.env) {
+  return String(env?.HAIL_PEEK_DISABLE || "").trim() === "1";
+}
+
+export function readHostHintRaw(hostHintDir, sessionId) {
+  if (!hostHintDir || !sessionId) return null;
+  try {
+    const raw = fs.readFileSync(path.join(hostHintDir, hostHintFileName(sessionId)), "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function mergeHostHint(hostHintDir, sessionId, patch = {}, { env = process.env } = {}) {
+  if (!hostHintDir || !sessionId) return false;
+  const filePath = path.join(hostHintDir, hostHintFileName(sessionId));
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  const existing = readHostHintRaw(hostHintDir, sessionId) || {};
+  const disabled = isPeekDisabled(env) || patch.peek_disabled === true;
+  const next = {
+    ...existing,
+    ...patch,
+    session_id: sessionId,
+    updated_at: Date.now(),
+  };
+  if (disabled) {
+    next.peek_disabled = true;
+    delete next.transcript_path;
+  }
+  try {
+    fs.mkdirSync(hostHintDir, { recursive: true });
+    fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmpPath, filePath);
+    return true;
+  } catch {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    return false;
+  }
+}
+
 /**
  * Harness（pi bridge）在進程內把真實 host pid 寫成提示檔（零延遲），
  * CLI 子進程優先用它，避免每次 `hail reg` 都啟動 powershell 掃程表。
  */
 export function readHostHint(hostHintDir, sessionId, { now = Date.now() } = {}) {
-  if (!hostHintDir || !sessionId) return null;
-  try {
-    const raw = fs.readFileSync(path.join(hostHintDir, hostHintFileName(sessionId)), "utf8");
-    const hint = JSON.parse(raw);
-    if (Number(hint?.pid) > 0 && now - Number(hint.at || 0) <= HOST_HINT_TTL_MS) return hint;
-  } catch {
-    // 沒有提示檔就 fallback 到程序樹掃描。
-  }
+  const hint = readHostHintRaw(hostHintDir, sessionId);
+  if (Number(hint?.pid) > 0 && now - Number(hint.at || 0) <= HOST_HINT_TTL_MS) return hint;
   return null;
 }
 

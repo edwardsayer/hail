@@ -1,8 +1,10 @@
 import os from "node:os";
 import path from "node:path";
+import { isPeekDisabled, mergeHostHint } from "./adapters/harness/host-identity.mjs";
 import { drainInbox, formatEnvelope, registerAgent, unregisterAgent } from "./router.mjs";
+import { getSession, updateSessionActivity } from "./store.mjs";
 
-const CONTEXT_EVENTS = new Set([
+const DRAIN_EVENTS = new Set([
   "SessionStart",
   "UserPromptSubmit",
   "PreInvocation",
@@ -12,7 +14,7 @@ const CONTEXT_EVENTS = new Set([
   "SubagentStop",
 ]);
 
-const SUPPORTED_EVENTS = new Set([...CONTEXT_EVENTS, "SessionEnd"]);
+const SUPPORTED_EVENTS = new Set([...DRAIN_EVENTS, "PreToolUse", "SessionEnd"]);
 
 export function shouldSkipInteractiveRegistration({ env = process.env, cwd = process.cwd() } = {}) {
   const tmpNorm = path.resolve(os.tmpdir()).toLowerCase();
@@ -25,6 +27,31 @@ export function formatHookContext(messages) {
   return `Inbound hail messages (${messages.length}):\n\n${messages.map((m) => formatEnvelope(m, { mode: "inline" })).join("\n\n")}`;
 }
 
+export function resolveHookActivity(event, hookInput = {}) {
+  const toolName = String(hookInput?.tool_name || hookInput?.toolName || hookInput?.tool || "").trim();
+  switch (event) {
+    case "SessionStart":
+      return { status: "idle", detail: "", currentTool: "", touchActivity: false };
+    case "UserPromptSubmit":
+      return { status: "working", detail: "user_prompt", currentTool: "", touchActivity: true };
+    case "PreInvocation":
+      return { status: "working", detail: "pre_invocation", currentTool: "", touchActivity: true };
+    case "PreToolUse":
+      if (/^AskUserQuestion$/i.test(toolName) || /^ask_?user/i.test(toolName)) {
+        return { status: "awaiting_human", detail: toolName, currentTool: toolName, touchActivity: true };
+      }
+      return { status: "tool", detail: toolName, currentTool: toolName, touchActivity: true };
+    case "PostToolUse":
+    case "PostToolUseFailure":
+      return { status: "working", detail: toolName ? `after:${toolName}` : "", currentTool: "", touchActivity: true };
+    case "Stop":
+    case "SubagentStop":
+      return { status: "idle", detail: "", currentTool: "", touchActivity: true };
+    default:
+      return null;
+  }
+}
+
 /**
  * Run the harness hook bridge for one event.
  * Returns plain data; the CLI decides how to serialize it for the harness.
@@ -32,14 +59,14 @@ export function formatHookContext(messages) {
 export function runHook(
   store,
   identity,
-  { event, room = "global", interactiveOnly = false, cwd = process.cwd(), env = process.env } = {}
+  { event, room, interactiveOnly = false, cwd = process.cwd(), env = process.env, hookInput = null, hostHintDir = "" } = {}
 ) {
   if (!event) throw new Error("Hook event is required (e.g. hail hook SessionStart)");
   if (!SUPPORTED_EVENTS.has(event)) throw new Error(`Unsupported hook event: ${event}`);
 
   if (event === "SessionEnd") {
     const unregistered = unregisterAgent(store, identity.session_id);
-    return { event, messages: [], context: "", registered: false, unregistered };
+    return { event, messages: [], context: "", registered: false, unregistered, activity: null };
   }
 
   let registered = false;
@@ -48,8 +75,35 @@ export function runHook(
     registered = true;
   }
 
-  const messages = drainInbox(store, identity, { markRead: true });
-  return { event, messages, context: formatHookContext(messages), registered, unregistered: false };
+  if (hostHintDir) {
+    const rawTranscript = hookInput?.transcript_path || hookInput?.transcriptPath;
+    if (isPeekDisabled(env)) {
+      mergeHostHint(hostHintDir, identity.session_id, { harness: identity.harness, peek_disabled: true }, { env });
+    } else if (typeof rawTranscript === "string" && rawTranscript.trim()) {
+      mergeHostHint(
+        hostHintDir,
+        identity.session_id,
+        { harness: identity.harness, transcript_path: rawTranscript.trim(), peek_disabled: false },
+        { env }
+      );
+    }
+  }
+
+  const activity = resolveHookActivity(event, hookInput || {});
+  if (activity?.touchActivity && getSession(store.db, identity.session_id)) {
+    updateSessionActivity(store.db, identity.session_id, {
+      status: activity.status,
+      detail: activity.detail,
+      currentTool: activity.currentTool,
+    });
+  }
+
+  const currentSession = getSession(store.db, identity.session_id);
+  const messages =
+    DRAIN_EVENTS.has(event) && currentSession?.role !== "writer"
+      ? drainInbox(store, identity, { markRead: true })
+      : [];
+  return { event, messages, context: formatHookContext(messages), registered, unregistered: false, activity };
 }
 
 export function toContextHookOutput(event, context) {

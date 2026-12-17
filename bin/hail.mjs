@@ -3,21 +3,38 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { parseArgs } from "node:util";
 import {
+  addSessionTaintLabels,
   evaluateSessionLiveness,
+  getRoomPolicy,
   getSession,
   isPidAlive,
+  listRoomPolicies,
   openReadOnlyStore,
   openStore,
   resolveHomeDir,
+  setRoomPolicy,
 } from "../src/store.mjs";
 import { HailError, formatJsonError } from "../src/errors.mjs";
+import { normalizeDelegation } from "../src/policy.mjs";
 import { runDoctor } from "../src/doctor.mjs";
 import { resolveIdentity } from "../src/identity.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
 import { removeAgyEndpoint, writeAgyEndpoint } from "../src/adapters/harness/agy.mjs";
+import { registerWebhookNode, unregisterWebhookNode } from "../src/adapters/harness/webhook.mjs";
+import {
+  addWebhook,
+  buildWebhookAuth,
+  listWebhooks,
+  publicWebhookView,
+  removeWebhook,
+} from "../src/adapters/webhook/config.mjs";
+import { startWebhookCallbackServer } from "../src/adapters/webhook/callback-server.mjs";
+import { isPeekDisabled, mergeHostHint } from "../src/adapters/harness/host-identity.mjs";
 import { createWorkspaceRegistry } from "../src/adapters/workspace/registry.mjs";
+import { formatPeekOutput, peekSession } from "../src/peek.mjs";
 import { addMachine, listMachines, removeMachine } from "../src/remote/machines.mjs";
 import { runConnectServer, startRemoteRelay } from "../src/remote/connect.mjs";
+import { createTransportRegistry } from "../src/adapters/transport/registry.mjs";
 import {
   dispatchMessage,
   drainInbox,
@@ -60,18 +77,26 @@ Commands:
   send --all-prefix <prefix> <text>  Broadcast to live sessions whose names start with prefix
   read <id>                Fetch a specific message by message_id or unique prefix (--peek to inspect unread)
   msg <id>                 Inspect message or broadcast delivery receipt (strictly read-only)
+  peek <target>            Read-only peer observation (transcript / --screen / activity; never wakes peer)
   drain                    Read unread messages (--mark-read to acknowledge)
   watch                    Wait for inbound messages (--once to exit on first batch)
   tail                     Inspect recent room messages
   doctor                   Diagnose SQLite health, hook/bridge drift, and live session reachability
-  hook <Event>             Run harness hook bridge (SessionStart|PostToolUse|Stop|SessionEnd)
+  hook <Event>             Run harness hook bridge (SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|Stop|SessionEnd)
   rewake                   Wait in background (asyncRewake Stop hook) and exit 2 on inbound message
   install <id>             Install harness or workspace integration (--dry-run to preview)
   uninstall <id>           Uninstall harness or workspace integration (--dry-run to preview)
   adapters                 List, install, or uninstall harness adapters (list | install <id> | uninstall <id>)
   workspaces               List, install, or uninstall workspace adapters (list | install <id> | uninstall <id>)
   machine                  Manage remote machines (add | ls | rm)
+                           add: --ssh <host> | --via <command> | --relay (peer dials in via connect --subscribe)
   connect                  Start stdio NDJSON relay server or connect to peer
+  transports               List transport adapters (list)
+  webhook                  Manage HTTP Webhook Bot nodes (add | ls | rm | serve)
+                           add: --url <endpoint> --hmac-secret-env <ENV> [--callback-url <url>]
+                           serve: loopback callback endpoint (--port 8787 --host 127.0.0.1)
+  room                     Manage room ACL / sensitivity policies (set | get | ls)
+                           set: <room> [--restricted] [--label <tag>]
 
 Global Options:
   --home <dir>             Override HAIL_HOME directory
@@ -81,14 +106,39 @@ Global Options:
   --pid <pid>              Override recorded OS PID (for bridge/hook wrappers)
   --id-source <tag>        Provenance of --session (bridge passthrough, e.g. env:PI_SESSION_ID)
   --pid-source <tag>       Provenance of --pid (e.g. flag:--pid)
-  --room <room>            Room/scope name (default: global)
+  --room <room>            Room/scope name (default: global on reg, sender room on send)
+  --role <peer|writer>     With reg: session role (writer cannot call drain/tail/peek/read)
+  --label <tag>            Sensitivity label (repeatable; with reg or room set)
+  --restricted             With reg or room set: mark room as restricted for DIFC
+  --parent <sid>           With reg: parent session ID for delegation bounds
+  --allow-rooms <list>     With reg: comma-separated rooms allowed for delegated child
+  --max-hops <n>           Max loop-guard hops (also sets delegation cap on reg)
+  --no-peek                With reg: forbid delegated child from calling hail peek
+  --cross-room             With send/ask/reply/drain: explicitly cross room boundary
+  --allow-ifc-override     With send/ask/reply: explicitly allow DIFC tainted outbound flow
   --file <path|->          Read exact message body from a UTF-8 file or stdin (-)
   --delivery <mode>        Envelope delivery mode: auto | inline | pointer (default: auto)
   --peek                   With read: inspect message without marking fetched/read
+  --screen                 With peek: prefer workspace readScreen() over transcript tail
+  --lines <n>              With peek --screen: max terminal lines to display (default: 40)
+  --tool <name>            With status: current active tool name
   --all-prefix <prefix>    Broadcast to live sessions with a matching name prefix
   --allow-broadcast-reply <id>  Allow one unicast reply to the sender of a broadcast
   --reset-name             With reg: hand the alias back to the default (tab name / <folder>-<pid>)
   --force                  With reg: remove existing registration, then register fresh (last resort)
+  --ssh <host>             With machine add: ssh host running hail connect
+  --via <command>          With machine add: command spawning remote hail connect (stdio NDJSON)
+  --relay                  With machine add: peer connects in via hail connect --subscribe; queue locally
+  --url <endpoint>         With webhook add: external bot HTTP(S) endpoint URL
+  --callback-url <url>     With webhook add: callback URL advertised to the bot
+  --hmac-secret-env <ENV>  With webhook add: env var holding the HMAC-SHA256 secret (never inline)
+  --token-env <ENV>        With webhook add: env var holding a header auth token
+  --header-name <name>     With webhook add: auth header name (default Authorization)
+  --header-prefix <text>   With webhook add: auth header value prefix (default "Bearer ")
+  --no-auth                With webhook add: register without outbound auth (no callback verification)
+  --timeout-ms <ms>        With webhook add: HTTP timeout (default 10000)
+  --host <addr>            With webhook serve: bind address (default 127.0.0.1)
+  --port <n>               With webhook serve: listen port (default 8787)
   --dry-run                Preview install/uninstall changes without writing files
   --json                   Output JSON
   --skill                  Print agent SKILL manual and exit
@@ -137,7 +187,15 @@ async function main() {
       "id-source": { type: "string" },
       "pid-source": { type: "string" },
       "reset-name": { type: "boolean", default: false },
-      room: { type: "string", default: "global" },
+      room: { type: "string" },
+      role: { type: "string" },
+      label: { type: "string", multiple: true },
+      restricted: { type: "boolean", default: false },
+      parent: { type: "string" },
+      "allow-rooms": { type: "string" },
+      "no-peek": { type: "boolean", default: false },
+      "cross-room": { type: "boolean", default: false },
+      "allow-ifc-override": { type: "boolean", default: false },
       status: { type: "string", default: "idle" },
       detail: { type: "string", default: "" },
       to: { type: "string" },
@@ -146,8 +204,11 @@ async function main() {
       "allow-broadcast-reply": { type: "string" },
       delivery: { type: "string", default: "auto" },
       peek: { type: "boolean", default: false },
+      screen: { type: "boolean", default: false },
+      lines: { type: "string", default: "40" },
+      tool: { type: "string" },
       ask: { type: "string" },
-      "max-hops": { type: "string", default: "5" },
+      "max-hops": { type: "string" },
       "if-idle": { type: "boolean", default: false },
       "mark-read": { type: "boolean", default: false },
       "interactive-only": { type: "boolean", default: false },
@@ -155,11 +216,22 @@ async function main() {
       all: { type: "boolean", default: false },
       once: { type: "boolean", default: false },
       timeout: { type: "string", default: "0" },
-      limit: { type: "string", default: "20" },
+      limit: { type: "string" },
       "target-dir": { type: "string" },
       "dry-run": { type: "boolean", default: false },
       ssh: { type: "string" },
       via: { type: "string" },
+      relay: { type: "boolean", default: false },
+      url: { type: "string" },
+      "callback-url": { type: "string" },
+      "hmac-secret-env": { type: "string" },
+      "token-env": { type: "string" },
+      "header-name": { type: "string" },
+      "header-prefix": { type: "string" },
+      "no-auth": { type: "boolean", default: false },
+      "timeout-ms": { type: "string" },
+      host: { type: "string" },
+      port: { type: "string" },
       subscribe: { type: "string" },
       peer: { type: "string" },
       as: { type: "string" },
@@ -190,6 +262,9 @@ async function main() {
   }
   if (values.peek && values["mark-read"]) {
     throw new HailError("--peek cannot be combined with --mark-read.", { code: "invalid_args" });
+  }
+  if (values.screen && cmd !== "peek") {
+    throw new HailError("--screen is only supported by peek.", { code: "invalid_args" });
   }
   if (values.delivery !== "auto" && !["send", "ask", "reply"].includes(cmd)) {
     throw new HailError("--delivery is only supported by send, ask, and reply.", { code: "invalid_args" });
@@ -241,8 +316,18 @@ async function main() {
     const sub = positionals[1] || "ls";
     if (sub === "add") {
       const name = positionals[2];
-      const m = addMachine({ name, ssh: values.ssh, via: values.via, explicitHome: values.home });
-      output(m, values.json, (x) => `Added machine ${x.name} (${x.via ? `via: ${x.via}` : `ssh: ${x.ssh}`})`);
+      const m = addMachine({
+        name,
+        ssh: values.ssh,
+        via: values.via,
+        relay: values.relay,
+        explicitHome: values.home,
+      });
+      output(m, values.json, (x) =>
+        `Added machine ${x.name} (${
+          x.relay ? "relay: peer connects with --subscribe" : x.via ? `via: ${x.via}` : `ssh: ${x.ssh}`
+        })`
+      );
       return;
     }
     if (sub === "ls" || sub === "list") {
@@ -250,7 +335,12 @@ async function main() {
       output(list, values.json, (rows) =>
         rows.length === 0
           ? "No remote machines configured."
-          : rows.map((m) => `- ${m.name}: ${m.via ? `via=${m.via}` : `ssh=${m.ssh}`} [${m.status}]`).join("\n")
+          : rows
+              .map(
+                (m) =>
+                  `- ${m.name}: ${m.relay ? "relay (connect --subscribe)" : m.via ? `via=${m.via}` : `ssh=${m.ssh}`} [${m.status}]`
+              )
+              .join("\n")
       );
       return;
     }
@@ -261,6 +351,94 @@ async function main() {
       return;
     }
     throw new Error(`Unknown machine subcommand: ${sub}`);
+  }
+
+  if (cmd === "webhook") {
+    const sub = positionals[1] || "ls";
+    if (sub === "add") {
+      const alias = positionals[2];
+      const auth = buildWebhookAuth({
+        hmacSecretEnv: values["hmac-secret-env"],
+        tokenEnv: values["token-env"],
+        headerName: values["header-name"],
+        headerPrefix: values["header-prefix"] === undefined ? undefined : values["header-prefix"],
+        noAuth: values["no-auth"],
+      });
+      const node = addWebhook({
+        alias,
+        endpointUrl: values.url,
+        callbackUrl: values["callback-url"],
+        room: values.room,
+        timeoutMs: values["timeout-ms"],
+        auth,
+        explicitHome: values.home,
+      });
+      const store = openStore(values.home);
+      let session;
+      try {
+        session = registerWebhookNode(store, node.alias, node);
+      } finally {
+        store.close();
+      }
+      const view = { ...publicWebhookView(node), session_id: session.session_id };
+      output(view, values.json, (v) => {
+        const envRef = v.auth.secret_env || v.auth.token_env;
+        return `Added webhook ${v.alias} -> ${v.endpoint_url} (auth=${v.auth.type}${envRef ? ` env=${envRef}` : ""}) session=${v.session_id}`;
+      });
+      return;
+    }
+    if (sub === "ls" || sub === "list") {
+      const rows = listWebhooks(values.home).map(publicWebhookView);
+      output(rows, values.json, (list) =>
+        list.length === 0
+          ? "No webhook nodes configured."
+          : list
+              .map((w) => {
+                const envRef = w.auth.secret_env || w.auth.token_env;
+                return `- ${w.alias}: ${w.endpoint_url}${w.callback_url ? ` callback=${w.callback_url}` : ""} [auth=${w.auth.type}${envRef ? `:${envRef}` : ""}]`;
+              })
+              .join("\n")
+      );
+      return;
+    }
+    if (sub === "rm" || sub === "remove") {
+      const alias = positionals[2];
+      const removed = removeWebhook(alias, values.home);
+      let unregistered = false;
+      if (removed) {
+        const store = openStore(values.home);
+        try {
+          unregistered = unregisterWebhookNode(store, alias);
+        } finally {
+          store.close();
+        }
+      }
+      output({ alias, removed, unregistered }, values.json, (r) =>
+        r.removed ? `Removed webhook ${r.alias}` : `Not found: ${r.alias}`
+      );
+      return;
+    }
+    if (sub === "serve") {
+      const server = await startWebhookCallbackServer({
+        home: values.home,
+        host: values.host || "127.0.0.1",
+        port: values.port !== undefined ? Number(values.port) : 8787,
+      });
+      output(
+        { url: server.url, host: server.host, port: server.port, path: server.path },
+        values.json,
+        (info) => `Webhook callback server listening on ${info.url} (loopback only; Ctrl+C to stop)`
+      );
+      await new Promise((resolve) => {
+        const stop = () => {
+          server.close().then(resolve);
+        };
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+      });
+      return;
+    }
+    throw new Error(`Unknown webhook subcommand: ${sub}`);
   }
 
   if (cmd === "connect") {
@@ -286,6 +464,26 @@ async function main() {
     });
     await server.closed;
     return;
+  }
+
+  if (cmd === "transports") {
+    const sub = positionals[1] || "list";
+    if (sub === "list" || sub === "ls") {
+      const transportRegistry = createTransportRegistry();
+      const list = transportRegistry.list();
+      output(list, values.json, (rows) =>
+        rows
+          .map(
+            (r) =>
+              `- ${r.id}${r.available ? "" : " (unavailable)"}${r.reserved ? " [reserved]" : ""}` +
+              `${r.capabilities.length ? ` (${r.capabilities.join(", ")})` : ""}` +
+              `${r.reason ? ` — ${r.reason}` : ""}`
+          )
+          .join("\n")
+      );
+      return;
+    }
+    throw new Error(`Unknown transports subcommand: ${sub}`);
   }
 
   if (cmd === "adapters") {
@@ -422,6 +620,13 @@ async function main() {
         workspace_target: registeredRow?.workspace_target || identity.workspace_target || "",
         registered: Boolean(registeredRow),
         status: registeredRow?.status || "unregistered",
+        role: registeredRow?.role || "peer",
+        room: registeredRow?.room || "global",
+        sensitivity_labels: registeredRow?.sensitivity_labels || [],
+        taint_labels: registeredRow?.taint_labels || [],
+        delegation: registeredRow?.delegation || null,
+        current_tool: registeredRow?.current_tool || "",
+        last_activity_at: registeredRow?.last_activity_at ?? null,
         alive: liveness.live,
         live: liveness.live,
         liveness_source: liveness.source,
@@ -484,6 +689,48 @@ async function main() {
     }
   }
 
+  if (cmd === "peek") {
+    const target = positionals[1];
+    if (!target) {
+      throw new HailError("Target session is required for hail peek.", { code: "invalid_args", retryable: false });
+    }
+    let res;
+    let callerSessionId = "";
+    const ro = openReadOnlyStore(values.home);
+    try {
+      if (!ro.exists || !ro.db) {
+        throw new HailError(`Target session not found: ${target}`, {
+          code: "target_not_found",
+          retryable: false,
+        });
+      }
+      const callerSession = identity?.session_id ? getSession(ro.db, identity.session_id) : null;
+      callerSessionId = callerSession?.session_id || "";
+      res = await peekSession(ro.db, target, {
+        screen: values.screen,
+        lines: Number(values.lines) || 40,
+        limit: Number(values.limit) || 8,
+        hostHintDir,
+        harnessRegistry: registry,
+        workspaceRegistry,
+        callerSession,
+        env: process.env,
+      });
+    } finally {
+      ro.close();
+    }
+    if (!res.peek_disabled && Array.isArray(res.target_sensitivity_labels) && res.target_sensitivity_labels.length > 0 && callerSessionId) {
+      const wStore = openStore(values.home);
+      try {
+        addSessionTaintLabels(wStore.db, callerSessionId, res.target_sensitivity_labels);
+      } finally {
+        wStore.close();
+      }
+    }
+    output(res, values.json, formatPeekOutput);
+    return;
+  }
+
   const store = openStore(values.home);
   try {
     switch (cmd) {
@@ -494,13 +741,25 @@ async function main() {
             break;
           }
         }
+        const delegation = normalizeDelegation({
+          parentSession: values.parent,
+          allowRooms: values["allow-rooms"],
+          maxHops: values["max-hops"],
+          noPeek: values["no-peek"],
+        });
         const opts = {
           room: values.room,
+          role: values.role,
+          sensitivityLabels: values.label,
+          delegation,
           status: values.status,
           detail: values.detail,
           resetName: values["reset-name"],
         };
         const sess = values.force ? resetAgent(store, identity, opts) : registerAgent(store, identity, opts);
+        if (values.restricted) {
+          setRoomPolicy(store.db, sess.room, { restricted: true, sensitivityLabels: values.label || [] });
+        }
         if (sess.harness === "antigravity") {
           writeAgyEndpoint(hostHintDir, {
             sessionId: sess.session_id,
@@ -508,6 +767,8 @@ async function main() {
             idSource: sess.id_source,
             env: process.env,
           });
+        } else if (isPeekDisabled(process.env)) {
+          mergeHostHint(hostHintDir, sess.session_id, { harness: sess.harness, peek_disabled: true }, { env: process.env });
         }
         output(sess, values.json, (s) => {
           const pidTrusted =
@@ -541,10 +802,53 @@ async function main() {
             idSource: sess.id_source,
             env: process.env,
           });
+        } else if (isPeekDisabled(process.env)) {
+          mergeHostHint(hostHintDir, sess.session_id, { harness: sess.harness, peek_disabled: true }, { env: process.env });
         }
-        const updated = setAgentStatus(store, identity.session_id, values.status, values.detail);
+        const updated = setAgentStatus(store, identity.session_id, values.status, values.detail, {
+          currentTool: values.tool,
+        });
         output(updated, values.json, (s) => `${s.name} status=${s.status}`);
         break;
+      }
+      case "room": {
+        const sub = positionals[1] || "ls";
+        if (sub === "set") {
+          const roomName = positionals[2] || values.room;
+          if (!roomName) {
+            throw new HailError("Specify room name: hail room set <room> [--restricted] [--label <tag>]", {
+              code: "invalid_args",
+              retryable: false,
+            });
+          }
+          const policy = setRoomPolicy(store.db, roomName, {
+            restricted: Boolean(values.restricted),
+            sensitivityLabels: values.label || [],
+          });
+          output(policy, values.json, (p) => `Room ${p.room}: restricted=${p.restricted} labels=[${p.sensitivity_labels.join(", ")}]`);
+          break;
+        }
+        if (sub === "get") {
+          const roomName = positionals[2] || values.room || "global";
+          const policy = getRoomPolicy(store.db, roomName) || {
+            room: roomName,
+            restricted: false,
+            sensitivity_labels: [],
+            updated_at: null,
+          };
+          output(policy, values.json, (p) => `Room ${p.room}: restricted=${p.restricted} labels=[${p.sensitivity_labels.join(", ")}]`);
+          break;
+        }
+        if (sub === "ls" || sub === "list") {
+          const policies = listRoomPolicies(store.db);
+          output(policies, values.json, (rows) =>
+            rows.length === 0
+              ? "No room policies configured."
+              : rows.map((p) => `- ${p.room}: restricted=${p.restricted} labels=[${p.sensitivity_labels.join(", ")}]`).join("\n")
+          );
+          break;
+        }
+        throw new HailError(`Unknown room subcommand: ${sub}`, { code: "invalid_args", retryable: false });
       }
       case "who": {
         const list = whoAgents(store, { room: values.room === "all" ? undefined : values.room, includeAll: values.all });
@@ -578,6 +882,8 @@ async function main() {
           text,
           expectsReply: cmd === "ask",
           room: values.room,
+          crossRoom: values["cross-room"],
+          allowIfcOverride: values["allow-ifc-override"],
           maxHops: Number(values["max-hops"]) || 5,
           ifIdle: values["if-idle"],
           deliveryMode: values.delivery,
@@ -621,6 +927,8 @@ async function main() {
           replyToId: askId,
           allowBroadcastReplyId: values["allow-broadcast-reply"],
           room: values.room,
+          crossRoom: values["cross-room"],
+          allowIfcOverride: values["allow-ifc-override"],
           maxHops: Number(values["max-hops"]) || 5,
           deliveryMode: values.delivery,
           fromFile: values.file !== undefined,
@@ -648,7 +956,11 @@ async function main() {
         break;
       }
       case "drain": {
-        const msgs = drainInbox(store, identity, { markRead: values["mark-read"] });
+        const msgs = drainInbox(store, identity, {
+          markRead: values["mark-read"],
+          room: values.room,
+          crossRoom: values["cross-room"],
+        });
         output(msgs, values.json, (rows) =>
           rows.length === 0 ? "No unread messages." : rows.map((m) => formatEnvelope(m, { mode: "inline" })).join("\n\n")
         );
@@ -663,9 +975,11 @@ async function main() {
         break;
       }
       case "tail": {
+        const callerSession = identity?.session_id ? getSession(store.db, identity.session_id) : null;
         const rows = getTail(store, {
           limit: Number(values.limit) || 20,
           room: values.room === "all" ? undefined : values.room,
+          callerSession,
         });
         output(rows, values.json, (list) =>
           list.length === 0
@@ -690,6 +1004,8 @@ async function main() {
           room: values.room,
           interactiveOnly: true,
           cwd: hookCwd,
+          hookInput,
+          hostHintDir,
         });
         if (values.json) {
           output(

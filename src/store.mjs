@@ -78,8 +78,13 @@ function migrateSchema(db) {
         harness TEXT NOT NULL,
         cwd TEXT NOT NULL,
         room TEXT NOT NULL DEFAULT 'global',
+        role TEXT NOT NULL DEFAULT 'peer',
+        sensitivity_labels_json TEXT NOT NULL DEFAULT '[]',
+        taint_labels_json TEXT NOT NULL DEFAULT '[]',
+        delegation_json TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'idle',
         detail TEXT DEFAULT '',
+        current_tool TEXT NOT NULL DEFAULT '',
         pid INTEGER,
         capabilities_json TEXT NOT NULL DEFAULT '[]',
         workspace_type TEXT NOT NULL DEFAULT '',
@@ -88,6 +93,7 @@ function migrateSchema(db) {
         pid_source TEXT NOT NULL DEFAULT '',
         name_is_default INTEGER NOT NULL DEFAULT 1,
         unread_count INTEGER NOT NULL DEFAULT 0,
+        last_activity_at INTEGER,
         last_seen_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
@@ -104,6 +110,7 @@ function migrateSchema(db) {
         to_session TEXT NOT NULL,
         to_name TEXT NOT NULL,
         room TEXT NOT NULL DEFAULT 'global',
+        sensitivity_labels_json TEXT NOT NULL DEFAULT '[]',
         text TEXT NOT NULL,
         attachments_json TEXT NOT NULL DEFAULT '[]',
         expects_reply INTEGER NOT NULL DEFAULT 0,
@@ -117,6 +124,8 @@ function migrateSchema(db) {
         created_at INTEGER NOT NULL,
         accepted_at INTEGER,
         fetched_at INTEGER,
+        queued_at_relay INTEGER,
+        relayed_at INTEGER,
         read_at INTEGER,
         replied_at INTEGER
       );
@@ -137,6 +146,12 @@ function migrateSchema(db) {
       );
       CREATE INDEX IF NOT EXISTS idx_broadcast_suppression_route
         ON broadcast_suppressions(recipient_session, sender_session, reply_used_at);
+      CREATE TABLE IF NOT EXISTS room_acl (
+        room TEXT PRIMARY KEY,
+        sensitivity_labels_json TEXT NOT NULL DEFAULT '[]',
+        restricted INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
     `);
 
     const existing = new Set(db.prepare("PRAGMA table_info(sessions)").all().map((c) => c.name));
@@ -147,6 +162,12 @@ function migrateSchema(db) {
       ["name_is_default", "name_is_default INTEGER NOT NULL DEFAULT 1"],
       ["name_base", "name_base TEXT NOT NULL DEFAULT ''"],
       ["name_key", "name_key TEXT NOT NULL DEFAULT ''"],
+      ["last_activity_at", "last_activity_at INTEGER"],
+      ["current_tool", "current_tool TEXT NOT NULL DEFAULT ''"],
+      ["role", "role TEXT NOT NULL DEFAULT 'peer'"],
+      ["sensitivity_labels_json", "sensitivity_labels_json TEXT NOT NULL DEFAULT '[]'"],
+      ["taint_labels_json", "taint_labels_json TEXT NOT NULL DEFAULT '[]'"],
+      ["delegation_json", "delegation_json TEXT NOT NULL DEFAULT ''"],
     ];
     for (const [column, ddl] of additions) {
       if (!existing.has(column)) db.exec(`ALTER TABLE sessions ADD COLUMN ${ddl}`);
@@ -159,6 +180,12 @@ function migrateSchema(db) {
     if (!messageColumns.has("receipt_detail")) db.exec("ALTER TABLE messages ADD COLUMN receipt_detail TEXT NOT NULL DEFAULT ''");
     if (!messageColumns.has("accepted_at")) db.exec("ALTER TABLE messages ADD COLUMN accepted_at INTEGER");
     if (!messageColumns.has("fetched_at")) db.exec("ALTER TABLE messages ADD COLUMN fetched_at INTEGER");
+    // Wave 4 遠端中繼回條：queued_at_relay（暫存於中繼佇列時間）／relayed_at（經 Relay 拉回或推送時間）。
+    if (!messageColumns.has("queued_at_relay")) db.exec("ALTER TABLE messages ADD COLUMN queued_at_relay INTEGER");
+    if (!messageColumns.has("relayed_at")) db.exec("ALTER TABLE messages ADD COLUMN relayed_at INTEGER");
+    if (!messageColumns.has("sensitivity_labels_json")) {
+      db.exec("ALTER TABLE messages ADD COLUMN sensitivity_labels_json TEXT NOT NULL DEFAULT '[]'");
+    }
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_broadcast_recipient
       ON messages(broadcast_id, to_session) WHERE broadcast_id IS NOT NULL`);
 
@@ -188,6 +215,72 @@ function migrateSchema(db) {
   }
 }
 
+export function normalizeLabels(input) {
+  const items = Array.isArray(input)
+    ? input.flatMap((v) => String(v ?? "").split(","))
+    : typeof input === "string"
+      ? input.split(",")
+      : [];
+  const set = new Set();
+  for (const raw of items) {
+    const clean = raw.trim();
+    if (clean) set.add(clean);
+  }
+  return [...set].sort();
+}
+
+export function setRoomPolicy(db, room, { restricted = false, sensitivityLabels = [] } = {}) {
+  const roomName = String(room || "").trim() || "global";
+  const labels = normalizeLabels(sensitivityLabels);
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO room_acl (room, sensitivity_labels_json, restricted, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(room) DO UPDATE SET
+      sensitivity_labels_json = excluded.sensitivity_labels_json,
+      restricted = excluded.restricted,
+      updated_at = excluded.updated_at
+  `).run(roomName, JSON.stringify(labels), restricted ? 1 : 0, now);
+  return getRoomPolicy(db, roomName);
+}
+
+export function getRoomPolicy(db, room) {
+  const roomName = String(room || "").trim() || "global";
+  const row = db.prepare("SELECT * FROM room_acl WHERE room = ?").get(roomName);
+  if (!row) return null;
+  return {
+    room: row.room,
+    restricted: Boolean(row.restricted),
+    sensitivity_labels: safeJsonParse(row.sensitivity_labels_json, []),
+    updated_at: row.updated_at,
+  };
+}
+
+export function listRoomPolicies(db) {
+  return db
+    .prepare("SELECT * FROM room_acl ORDER BY room ASC")
+    .all()
+    .map((row) => ({
+      room: row.room,
+      restricted: Boolean(row.restricted),
+      sensitivity_labels: safeJsonParse(row.sensitivity_labels_json, []),
+      updated_at: row.updated_at,
+    }));
+}
+
+export function addSessionTaintLabels(db, sessionId, labels) {
+  const additions = normalizeLabels(labels);
+  if (!sessionId || additions.length === 0) return getSession(db, sessionId);
+  const existing = getSession(db, sessionId);
+  if (!existing) return null;
+  const merged = normalizeLabels([...(existing.taint_labels || []), ...additions]);
+  db.prepare("UPDATE sessions SET taint_labels_json = ? WHERE session_id = ?").run(
+    JSON.stringify(merged),
+    existing.session_id
+  );
+  return getSession(db, existing.session_id);
+}
+
 export function upsertSession(db, session) {
   const now = Date.now();
   db.exec("BEGIN IMMEDIATE");
@@ -201,15 +294,51 @@ export function upsertSession(db, session) {
     const alias = sameBase
       ? existing.name
       : allocateSessionName(db, requestedBase, session.session_id);
+    const preserveExistingStatus = Boolean(session.preserve_status) && existing && existing.status !== "offline";
+    const resolvedStatus = preserveExistingStatus ? existing.status : session.status || "idle";
+    const resolvedDetail = preserveExistingStatus ? existing.detail || "" : session.detail || "";
+    const resolvedTool = preserveExistingStatus
+      ? existing.current_tool || ""
+      : session.current_tool !== undefined
+        ? String(session.current_tool || "")
+        : existing?.current_tool || "";
+    const resolvedActivityAt = session.last_activity_at ?? null;
+    const resolvedRoom =
+      session.room !== undefined ? String(session.room || "").trim() || "global" : existing?.room || "global";
+    const resolvedRole =
+      session.role !== undefined ? String(session.role || "").trim() || "peer" : existing?.role || "peer";
+    const resolvedSensitivity =
+      session.sensitivity_labels !== undefined
+        ? normalizeLabels(session.sensitivity_labels)
+        : existing
+          ? safeJsonParse(existing.sensitivity_labels_json, [])
+          : [];
+    const existingTaint = existing ? safeJsonParse(existing.taint_labels_json, []) : [];
+    const resolvedTaint =
+      session.taint_labels !== undefined
+        ? normalizeLabels([...existingTaint, ...normalizeLabels(session.taint_labels)])
+        : existingTaint;
+    const existingDelegation = existing?.delegation_json ? safeJsonParse(existing.delegation_json, null) : null;
+    const resolvedDelegation = session.delegation !== undefined ? session.delegation : existingDelegation;
+    const resolvedUnread =
+      session.unread_count !== undefined
+        ? session.unread_count
+        : existing
+          ? existing.unread_count
+          : countUnread(db, { sessionId: session.session_id, name: alias });
     const stmt = db.prepare(`
       INSERT INTO sessions (
-        session_id, name, name_base, name_key, harness, cwd, room, status, detail, pid, capabilities_json,
+        session_id, name, name_base, name_key, harness, cwd, room, role,
+        sensitivity_labels_json, taint_labels_json, delegation_json,
+        status, detail, current_tool, pid, capabilities_json,
         workspace_type, workspace_target, id_source, pid_source, name_is_default,
-        unread_count, last_seen_at, created_at
+        unread_count, last_activity_at, last_seen_at, created_at
       ) VALUES (
-        @session_id, @name, @name_base, @name_key, @harness, @cwd, @room, @status, @detail, @pid, @capabilities_json,
+        @session_id, @name, @name_base, @name_key, @harness, @cwd, @room, @role,
+        @sensitivity_labels_json, @taint_labels_json, @delegation_json,
+        @status, @detail, @current_tool, @pid, @capabilities_json,
         @workspace_type, @workspace_target, @id_source, @pid_source, @name_is_default,
-        @unread_count, @now, @now
+        @unread_count, @last_activity_at, @now, @now
       )
       ON CONFLICT(session_id) DO UPDATE SET
         name = excluded.name,
@@ -219,14 +348,20 @@ export function upsertSession(db, session) {
         harness = excluded.harness,
         cwd = excluded.cwd,
         room = excluded.room,
+        role = excluded.role,
+        sensitivity_labels_json = excluded.sensitivity_labels_json,
+        taint_labels_json = excluded.taint_labels_json,
+        delegation_json = excluded.delegation_json,
         status = excluded.status,
         detail = excluded.detail,
+        current_tool = excluded.current_tool,
         pid = excluded.pid,
         capabilities_json = excluded.capabilities_json,
         workspace_type = CASE WHEN excluded.workspace_type != '' THEN excluded.workspace_type ELSE sessions.workspace_type END,
         workspace_target = CASE WHEN excluded.workspace_target != '' THEN excluded.workspace_target ELSE sessions.workspace_target END,
         id_source = CASE WHEN excluded.id_source != '' THEN excluded.id_source ELSE sessions.id_source END,
         pid_source = CASE WHEN excluded.pid_source != '' THEN excluded.pid_source ELSE sessions.pid_source END,
+        last_activity_at = CASE WHEN excluded.last_activity_at IS NOT NULL THEN excluded.last_activity_at ELSE sessions.last_activity_at END,
         last_seen_at = excluded.last_seen_at
     `);
     stmt.run({
@@ -237,16 +372,22 @@ export function upsertSession(db, session) {
       name_is_default: isDefault ? 1 : 0,
       harness: session.harness,
       cwd: session.cwd,
-      room: session.room || "global",
-      status: session.status || "idle",
-      detail: session.detail || "",
+      room: resolvedRoom,
+      role: resolvedRole,
+      sensitivity_labels_json: JSON.stringify(resolvedSensitivity),
+      taint_labels_json: JSON.stringify(resolvedTaint),
+      delegation_json: resolvedDelegation ? JSON.stringify(resolvedDelegation) : "",
+      status: resolvedStatus,
+      detail: resolvedDetail,
+      current_tool: resolvedTool,
       pid: session.pid ?? process.pid,
       capabilities_json: JSON.stringify(session.capabilities || []),
       workspace_type: session.workspace_type || "",
       workspace_target: session.workspace_target || "",
       id_source: session.id_source || "",
       pid_source: session.pid_source || "",
-      unread_count: session.unread_count ?? 0,
+      unread_count: resolvedUnread,
+      last_activity_at: resolvedActivityAt,
       now,
     });
     db.exec("COMMIT");
@@ -347,6 +488,7 @@ export function listSessions(db, {
       name_base: s.name_base || s.name,
       alive: check.live,
       liveness_source: check.source,
+      last_activity_sec: s.last_activity_at != null ? Math.max(0, Math.floor((now - s.last_activity_at) / 1000)) : null,
     });
   }
   return result;
@@ -403,7 +545,31 @@ export function setSessionName(db, sessionId, name, isDefault) {
   }
 }
 
-export function updateSessionStatus(db, sessionId, status, detail = "") {
+export function updateSessionActivity(db, sessionId, { status, detail, currentTool, lastActivityAt } = {}) {
+  const existing = getSession(db, sessionId);
+  if (!existing) return null;
+  const now = Date.now();
+  const activityTs = lastActivityAt ?? now;
+  const nextStatus = status ?? existing.status;
+  const nextDetail = detail !== undefined ? String(detail) : existing.detail;
+  const nextTool =
+    currentTool !== undefined
+      ? String(currentTool || "")
+      : nextStatus === "tool" && detail !== undefined
+        ? String(detail || "")
+        : nextStatus === "idle"
+          ? ""
+          : existing.current_tool || "";
+  db.prepare(
+    "UPDATE sessions SET status = ?, detail = ?, current_tool = ?, last_activity_at = ?, last_seen_at = ? WHERE session_id = ?"
+  ).run(nextStatus, nextDetail, nextTool, activityTs, now, existing.session_id);
+  return getSession(db, existing.session_id);
+}
+
+export function updateSessionStatus(db, sessionId, status, detail = "", { currentTool, touchActivity = true } = {}) {
+  if (touchActivity !== false) {
+    return updateSessionActivity(db, sessionId, { status, detail, currentTool });
+  }
   const now = Date.now();
   db.prepare("UPDATE sessions SET status = ?, detail = ?, last_seen_at = ? WHERE session_id = ?").run(
     status,
@@ -418,12 +584,14 @@ export function insertMessage(db, msg) {
   const stmt = db.prepare(`
     INSERT INTO messages (
       message_id, ask_id, reply_to_id, from_session, from_name, to_session, to_name,
-      room, text, attachments_json, expects_reply, hop_count, max_hops, delivery_status,
-      envelope_mode, receipt_detail, broadcast_id, is_broadcast, created_at, accepted_at, fetched_at
+      room, sensitivity_labels_json, text, attachments_json, expects_reply, hop_count, max_hops, delivery_status,
+      envelope_mode, receipt_detail, broadcast_id, is_broadcast, created_at, accepted_at, fetched_at,
+      queued_at_relay, relayed_at
     ) VALUES (
       @message_id, @ask_id, @reply_to_id, @from_session, @from_name, @to_session, @to_name,
-      @room, @text, @attachments_json, @expects_reply, @hop_count, @max_hops, @delivery_status,
-      @envelope_mode, @receipt_detail, @broadcast_id, @is_broadcast, @created_at, @accepted_at, @fetched_at
+      @room, @sensitivity_labels_json, @text, @attachments_json, @expects_reply, @hop_count, @max_hops, @delivery_status,
+      @envelope_mode, @receipt_detail, @broadcast_id, @is_broadcast, @created_at, @accepted_at, @fetched_at,
+      @queued_at_relay, @relayed_at
     )
   `);
   stmt.run({
@@ -435,6 +603,7 @@ export function insertMessage(db, msg) {
     to_session: msg.to_session,
     to_name: msg.to_name,
     room: msg.room || "global",
+    sensitivity_labels_json: JSON.stringify(normalizeLabels(msg.sensitivity_labels || [])),
     text: msg.text,
     attachments_json: JSON.stringify(msg.attachments || []),
     expects_reply: msg.expects_reply ? 1 : 0,
@@ -448,6 +617,8 @@ export function insertMessage(db, msg) {
     created_at: msg.created_at ?? Date.now(),
     accepted_at: msg.accepted_at ?? null,
     fetched_at: msg.fetched_at ?? null,
+    queued_at_relay: msg.queued_at_relay ?? null,
+    relayed_at: msg.relayed_at ?? null,
   });
   return getMessage(db, msg.message_id);
 }
@@ -519,6 +690,8 @@ export function formatMessageReceipt(msg) {
     created_at: msg.created_at ?? null,
     accepted_at: msg.accepted_at ?? null,
     fetched_at: msg.fetched_at ?? null,
+    queued_at_relay: msg.queued_at_relay ?? null,
+    relayed_at: msg.relayed_at ?? null,
     read_at: msg.read_at ?? null,
     replied_at: msg.replied_at ?? null,
     receipt_detail: msg.receipt_detail || "",
@@ -600,7 +773,12 @@ export function consumeBroadcastSuppression(db, broadcastId, recipientSession, s
     .run(Date.now(), broadcastId, recipientSession, senderSession).changes > 0;
 }
 
-export function updateDeliveryStatus(db, messageId, status, { receiptDetail, envelopeMode, acceptedAt, fetchedAt } = {}) {
+export function updateDeliveryStatus(
+  db,
+  messageId,
+  status,
+  { receiptDetail, envelopeMode, acceptedAt, fetchedAt, queuedAtRelay, relayedAt } = {}
+) {
   const sets = ["delivery_status = ?"];
   const params = [status];
   if (receiptDetail !== undefined) {
@@ -618,6 +796,14 @@ export function updateDeliveryStatus(db, messageId, status, { receiptDetail, env
   if (fetchedAt !== undefined) {
     sets.push("fetched_at = COALESCE(fetched_at, ?)");
     params.push(fetchedAt);
+  }
+  if (queuedAtRelay !== undefined) {
+    sets.push("queued_at_relay = COALESCE(queued_at_relay, ?)");
+    params.push(queuedAtRelay);
+  }
+  if (relayedAt !== undefined) {
+    sets.push("relayed_at = COALESCE(relayed_at, ?)");
+    params.push(relayedAt);
   }
   params.push(messageId);
   db.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE message_id = ?`).run(...params);
@@ -650,14 +836,24 @@ export function markMessageRead(db, messageId, { asAgentFetch = false } = {}) {
   return updated;
 }
 
-export function getUnreadMessages(db, { sessionId, name, markRead = false } = {}) {
-  const rows = db
-    .prepare(
-      `SELECT * FROM messages
-       WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR to_name = ?)
-       ORDER BY created_at ASC`
-    )
-    .all(sessionId, name || sessionId);
+export function getUnreadMessages(db, { sessionId, name, markRead = false, room, crossRoom = false } = {}) {
+  const filterByRoom = Boolean(room) && !crossRoom;
+  const rows = filterByRoom
+    ? db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE read_at IS NULL AND delivery_status != 'dispatching'
+             AND (to_session = ? OR to_name = ?) AND room = ?
+           ORDER BY created_at ASC`
+        )
+        .all(sessionId, name || sessionId, room)
+    : db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR to_name = ?)
+           ORDER BY created_at ASC`
+        )
+        .all(sessionId, name || sessionId);
   if (!markRead) return rows.map(hydrateMessage);
 
   const now = Date.now();
@@ -725,14 +921,21 @@ export function tailMessages(db, { limit = 20, room } = {}) {
 function hydrateSession(row) {
   return {
     ...row,
+    role: row.role || "peer",
+    sensitivity_labels: safeJsonParse(row.sensitivity_labels_json, []),
+    taint_labels: safeJsonParse(row.taint_labels_json, []),
+    delegation: row.delegation_json ? safeJsonParse(row.delegation_json, null) : null,
     capabilities: safeJsonParse(row.capabilities_json, []),
     name_is_default: row.name_is_default === undefined ? true : Boolean(row.name_is_default),
+    last_activity_at: row.last_activity_at ?? null,
+    current_tool: row.current_tool || "",
   };
 }
 
 function hydrateMessage(row) {
   return {
     ...row,
+    sensitivity_labels: safeJsonParse(row.sensitivity_labels_json, []),
     expects_reply: Boolean(row.expects_reply),
     attachments: safeJsonParse(row.attachments_json, []),
   };

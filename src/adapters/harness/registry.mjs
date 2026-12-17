@@ -3,6 +3,7 @@ import { agyAdapter } from "./agy.mjs";
 import { claudeAdapter } from "./claude.mjs";
 import { codexAdapter } from "./codex.mjs";
 import { jcodeAdapter } from "./jcode.mjs";
+import { webhookAdapter } from "./webhook.mjs";
 
 const HARNESS_ALIASES = {
   agy: "antigravity",
@@ -10,7 +11,7 @@ const HARNESS_ALIASES = {
 };
 
 export function createHarnessRegistry(customAdapters = []) {
-  const adapters = [piAdapter, claudeAdapter, codexAdapter, jcodeAdapter, agyAdapter, ...customAdapters];
+  const adapters = [piAdapter, claudeAdapter, codexAdapter, jcodeAdapter, agyAdapter, webhookAdapter, ...customAdapters];
   const byId = new Map(adapters.map((a) => [a.id, a]));
   const resolveId = (id) => (byId.has(id) ? id : HARNESS_ALIASES[id] || id);
 
@@ -38,6 +39,13 @@ export function createHarnessRegistry(customAdapters = []) {
         return { status: "queued", detail: "no deliver adapter; waiting for watch/drain" };
       }
       return adapter.deliver(targetSession, envelope, msg, options);
+    },
+    async readTranscript(targetSession, options = {}) {
+      const adapter = byId.get(resolveId(targetSession?.harness));
+      if (!adapter || typeof adapter.readTranscript !== "function") {
+        return { ok: false, source: "unavailable", path: "", entries: [], truncated: false, reason: "harness adapter has no readTranscript" };
+      }
+      return adapter.readTranscript(targetSession, options);
     },
     async install(id, opts = {}) {
       const resolved = resolveId(id);

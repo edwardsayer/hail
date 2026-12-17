@@ -41,6 +41,8 @@ description: Cross-harness CLI walkie-talkie for multi-agent messaging and idle 
   `hail read <id> [--peek] [--json]`
 - Inspect delivery receipt for a message or broadcast (strictly read-only):
   `hail msg <id> [--json]`
+- Read-only peer inspection (prefers transcript tail, or `--screen` for workspace screen / agent-read; never wakes peer, supports `HAIL_PEEK_DISABLE=1`):
+  `hail peek <target> [--screen] [--lines 40] [--limit 8] [--json]`
 - Read unread messages:
   `hail drain [--mark-read]`
 - Wait for one inbound message (pull fallback when push delivery is unavailable):
@@ -79,10 +81,34 @@ description: Cross-harness CLI walkie-talkie for multi-agent messaging and idle 
 - Install / remove an integration (skill file or hooks):
   `hail install <pi|claude|codex|agy>`, `hail uninstall <...>`; add `--dry-run` to preview.
 - Claude Code and Codex receive inbound messages as hook output (`additionalContext`), driven by
-  `hail hook <SessionStart|PostToolUse|Stop|SessionEnd>` entries in their settings. Installing also
+  `hail hook <SessionStart|UserPromptSubmit|PreToolUse|PostToolUse|Stop|SessionEnd>` entries in their settings (which also sync `last_activity_at` / `current_tool` and `transcript_path`). Installing also
   migrates legacy `hail register…` / `hail drain…` hooks instead of leaving two competing sets.
 - Workspace adapters (`herdr`, `orca`, `acp-host`, `osc`) need no install; they read host env/CLI:
   `hail workspaces list`.
+
+## Webhook Bots (HTTP)
+
+- Register an external HTTP webhook bot as an addressable alias (secrets live only in env vars, never on disk or argv):
+  `hail webhook add <alias> --url <endpoint> --hmac-secret-env <ENV> [--callback-url <url>] [--timeout-ms 10000]`
+  Alternative auth: `--token-env <ENV> [--header-name Authorization --header-prefix "Bearer "]` or `--no-auth`.
+  `add` also registers the node as a `webhook:<alias>` session, so `hail send|ask <alias>` routes to it.
+- List / remove nodes (only env var names are ever printed):
+  `hail webhook ls [--json]`, `hail webhook rm <alias>`
+- Outbound `deliver()` POSTs JSON (`message_id`, `ask_id`, `hop_count`, `max_hops`, `envelope`, `callback_url`) with
+  `x-hail-webhook` / `x-hail-timestamp` / `x-hail-signature: sha256=HMAC-SHA256(secret, "<timestamp>.<rawBody>")`.
+  HTTP 2xx maps to `accepted_by_transport` (transport accepted only); non-2xx/timeout maps to `failed` with retry info in `hail msg <id>`.
+- Run the optional loopback callback endpoint (embeddable module: `src/adapters/webhook/callback-server.mjs`):
+  `hail webhook serve [--port 8787 --host 127.0.0.1]` → `POST http://127.0.0.1:8787/hail/webhook/callback`
+  Callbacks must carry a valid HMAC signature + timestamp within 5 minutes and the original `ask_id`;
+  the reply is written as a pointer-envelope doorbell and wakes the original local asker.
+  `hop_count` is derived as parent+1 (never lowered) and capped by the parent's `max_hops`.
+
+## Security Governance (Room ACL, Writer Role, DIFC & Delegation)
+
+- Room isolation: `dispatchMessage` and `drainInbox` isolate by `room` by default (pass `--cross-room` to cross rooms). Manage room policies via `hail room set <room> [--restricted] [--label <tag>]`, `hail room get <room>`, `hail room ls`.
+- Write-only role: `hail reg --role writer` allows outbound `send`/`ask`/`reply`, while blocking `drain`, `read`, `watch`, `tail`, and `peek` (`forbidden_role`).
+- DIFC taint: reading a restricted room or `peek`ing a labeled peer taints the caller (`taint_labels`). Tainted sessions are blocked from `@all` or uncleared recipients (`ifc_flow_blocked`) unless explicitly overridden with `--allow-ifc-override`.
+- Parent-child delegation: `hail reg --parent <sid> --allow-rooms <r1,r2> --max-hops <n> [--no-peek]` enforces allowed rooms, hop ceilings, and peek denial at the router.
 
 ## Protocol Rules (Loop Guard)
 
