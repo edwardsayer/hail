@@ -139,6 +139,12 @@ function migrateSchema(db) {
         PRIMARY KEY (broadcast_id, recipient_session),
         FOREIGN KEY (message_id) REFERENCES messages(message_id) ON DELETE CASCADE
       );
+      CREATE TABLE IF NOT EXISTS webhook_callback_limits (
+        target_session TEXT PRIMARY KEY,
+        window_started_at INTEGER NOT NULL,
+        hit_count INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS idx_broadcast_suppression_route
         ON broadcast_suppressions(recipient_session, sender_session, reply_used_at);
     `);
@@ -651,6 +657,47 @@ export function consumeBroadcastSuppression(db, broadcastId, recipientSession, s
   return db.prepare(`UPDATE broadcast_suppressions SET reply_used_at = ?
     WHERE broadcast_id = ? AND recipient_session = ? AND sender_session = ? AND reply_used_at IS NULL`)
     .run(Date.now(), broadcastId, recipientSession, senderSession).changes > 0;
+}
+
+export function consumeWebhookCallbackSlot(
+  db,
+  targetSession,
+  { now = Date.now(), windowMs = 60_000, maxRequests = 5 } = {}
+) {
+  if (!targetSession) return { allowed: false, retryAfterMs: Math.max(1, windowMs), remaining: 0 };
+  const target = String(targetSession);
+  const window = Math.max(1, Number(windowMs) || 60_000);
+  const max = Math.max(1, Math.floor(Number(maxRequests) || 5));
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const row = db.prepare("SELECT window_started_at, hit_count FROM webhook_callback_limits WHERE target_session = ?")
+      .get(target);
+    const inWindow = row && now >= row.window_started_at && now - row.window_started_at < window;
+    if (inWindow && row.hit_count >= max) {
+      const retryAfterMs = Math.max(1, window - (now - row.window_started_at));
+      db.exec("COMMIT");
+      return { allowed: false, retryAfterMs, remaining: 0 };
+    }
+    if (inWindow) {
+      const hitCount = row.hit_count + 1;
+      db.prepare("UPDATE webhook_callback_limits SET hit_count = ?, updated_at = ? WHERE target_session = ?")
+        .run(hitCount, now, target);
+      db.exec("COMMIT");
+      return { allowed: true, retryAfterMs: 0, remaining: Math.max(0, max - hitCount) };
+    }
+    db.prepare(`INSERT INTO webhook_callback_limits (target_session, window_started_at, hit_count, updated_at)
+      VALUES (?, ?, 1, ?)
+      ON CONFLICT(target_session) DO UPDATE SET
+        window_started_at = excluded.window_started_at,
+        hit_count = 1,
+        updated_at = excluded.updated_at`)
+      .run(target, now, now);
+    db.exec("COMMIT");
+    return { allowed: true, retryAfterMs: 0, remaining: max - 1 };
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
 }
 
 export function updateDeliveryStatus(

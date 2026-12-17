@@ -171,7 +171,7 @@ async function postCallback(url, { alias, secret, payload, timestamp = Date.now(
   } catch {
     json = null;
   }
-  return { status: res.status, json };
+  return { status: res.status, headers: res.headers, json };
 }
 
 function createFakeAskerAdapter(id = "poc-agent") {
@@ -643,7 +643,7 @@ test("callback endpoint rejects bad signature, stale timestamp, unknown ask and 
   const home = makeTempDir("hail-webhook-callback-guard-");
   const fake = createFakeAskerAdapter("guard-agent");
   const registry = createHarnessRegistry([fake.adapter]);
-  const store = openStore(home);
+  let store = openStore(home);
   let bot;
   let callbackServer;
   try {
@@ -670,6 +670,7 @@ test("callback endpoint rejects bad signature, stale timestamp, unknown ask and 
         port: 0,
         env: { ...process.env, [SECRET_ENV]: SECRET },
         maxBodyBytes: 4096,
+        maxWakes: 2,
       });
 
       const asker = {
@@ -799,15 +800,109 @@ test("callback endpoint rejects bad signature, stale timestamp, unknown ask and 
       assert.equal(fake.wakes.length, 1);
       assert.equal(fake.wakes[0].options.envelopeMode, "pointer");
 
-      // 路徑尾段別名也支援（x-hail-webhook 省略）
+      // 同一 ask_id 重複 callback 不可再次建立回覆或喚醒。
+      const duplicate = await postCallback(callbackServer.url, {
+        alias: "guard-bot",
+        secret: SECRET,
+        payload: { ask_id: ask.ask_id, text: "duplicate callback" },
+      });
+      assert.equal(duplicate.status, 409);
+      assert.equal(duplicate.json.code, "ask_already_replied");
+      assert.equal(fake.wakes.length, 1);
+
+      // 每個原發訊 session 每分鐘最多 2 次 webhook callback 喚醒（SQLite 持久化限流）。
+      const secondAsk = await dispatchMessage(store, registry, asker, {
+        to: "guard-bot",
+        text: "second question",
+        expectsReply: true,
+        maxHops: 3,
+      });
+      assert.equal(secondAsk.ok, true);
       const byPath = await postCallback(
         `${callbackServer.url}/guard-bot`,
-        { secret: SECRET, payload: { reply_to_id: ask.message_id, text: "reply by path" } }
+        { secret: SECRET, payload: { ask_id: secondAsk.ask_id, text: "reply by path" } }
       );
       assert.equal(byPath.status, 200);
       assert.equal(byPath.json.ok, true);
-      assert.equal(byPath.json.reply_to_id, ask.message_id);
+      assert.equal(byPath.json.reply_to_id, secondAsk.message_id);
       assert.equal(fake.wakes.length, 2);
+
+      // 重啟 callback server 與重新開啟 SQLite 後，限流計數仍保留。
+      await callbackServer.close();
+      store.close();
+      store = openStore(home);
+      callbackServer = await startWebhookCallbackServer({
+        home,
+        store,
+        registry,
+        port: 0,
+        env: { ...process.env, [SECRET_ENV]: SECRET },
+        maxBodyBytes: 4096,
+        maxWakes: 2,
+      });
+
+      const thirdAsk = await dispatchMessage(store, registry, asker, {
+        to: "guard-bot",
+        text: "third question",
+        expectsReply: true,
+        maxHops: 3,
+      });
+      assert.equal(thirdAsk.ok, true);
+      const limited = await postCallback(callbackServer.url, {
+        alias: "guard-bot",
+        secret: SECRET,
+        payload: { ask_id: thirdAsk.ask_id, text: "rate limited reply" },
+      });
+      assert.equal(limited.status, 429);
+      assert.equal(limited.json.code, "wake_rate_limited");
+      assert.ok(limited.json.details.retry_after_ms > 0);
+      assert.equal(Number(limited.headers.get("retry-after")), Math.ceil(limited.json.details.retry_after_ms / 1000));
+      assert.equal(fake.wakes.length, 2);
+      assert.equal(getMessage(store.db, thirdAsk.message_id).replied_at, null);
+
+      // 同一 session 的並行 callback 也只能有一個取得最後的 slot。
+      await callbackServer.close();
+      callbackServer = await startWebhookCallbackServer({
+        home,
+        store,
+        registry,
+        port: 0,
+        env: { ...process.env, [SECRET_ENV]: SECRET },
+        maxBodyBytes: 4096,
+        maxWakes: 1,
+      });
+      const parallelAsker = {
+        session_id: "parallel-agent-1",
+        name: "parallel-asker",
+        harness: "guard-agent",
+        cwd: home,
+        capabilities: ["idle-wake"],
+      };
+      const parallelAsk1 = await dispatchMessage(store, registry, parallelAsker, {
+        to: "guard-bot",
+        text: "parallel question one",
+        expectsReply: true,
+      });
+      const parallelAsk2 = await dispatchMessage(store, registry, parallelAsker, {
+        to: "guard-bot",
+        text: "parallel question two",
+        expectsReply: true,
+      });
+      const parallelResults = await Promise.all([
+        postCallback(callbackServer.url, {
+          alias: "guard-bot",
+          secret: SECRET,
+          payload: { ask_id: parallelAsk1.ask_id, text: "parallel reply one" },
+        }),
+        postCallback(callbackServer.url, {
+          alias: "guard-bot",
+          secret: SECRET,
+          payload: { ask_id: parallelAsk2.ask_id, text: "parallel reply two" },
+        }),
+      ]);
+      assert.equal(parallelResults.filter((result) => result.status === 200).length, 1);
+      assert.equal(parallelResults.filter((result) => result.status === 429).length, 1);
+      assert.equal(fake.wakes.length, 3);
     });
   } finally {
     if (callbackServer) await callbackServer.close().catch(() => {});

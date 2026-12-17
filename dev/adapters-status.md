@@ -54,13 +54,14 @@ pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` �
 - **CLI**：`hail webhook add <alias> --url <endpoint> (--hmac-secret-env <ENV> | --token-env <ENV> [--header-name N --header-prefix P] | --no-auth) [--callback-url <url>] [--timeout-ms 10000] [--room <room>]`、`hail webhook ls`、`hail webhook rm <alias>`、`hail webhook serve [--port 8787 --host 127.0.0.1]`。`add` 同步以 `session_id=webhook:<alias>`、`harness=webhook` 註冊可定址 session（alias 被其他 session 佔用時拒絕 `alias_conflict`），因此 `hail send|ask <alias>` 走與其他 Harness 相同的 Router 路徑。
 - **出站 `deliver()`**：POST JSON（`message_id`、`ask_id`、`reply_to_id`、`from`、`text`、`expects_reply`、`hop_count`、`max_hops`、`envelope`、`callback_url`），標頭 `x-hail-webhook`／`x-hail-timestamp`（Unix ms）／`x-hail-message-id`／`x-hail-ask-id`／`x-hail-signature: sha256=<hex>`，其中 `hex = HMAC-SHA256(secret, "<timestamp>.<rawBody>")`。`redirect: "manual"`（不跟隨轉址，避免簽章被帶往未設定主機）；timeout 預設 10 秒。
   - HTTP 2xx → `accepted_by_transport`（寫入 `accepted_at`；只代表傳輸層收件，非 agent 已讀；inline 與 pointer 模式皆同）。
-  - 非 2xx／逾時／網路錯誤／缺設定或密鑰 env → `failed`（`hail msg <id>` 的 `receipt_detail` 保留 `[http_500]`、`[timeout]`、`[network_error]`、`[secret_missing]` 與 `retryable=true|false`；錯誤字串經 `redactWebhookText()` 遜罩密鑰與 URL query）。
+  - 非 2xx／逾時／網路錯誤／缺設定或密鑰 env → `failed`（`hail msg <id>` 的 `receipt_detail` 保留 `[http_500]`、`[timeout]`、`[network_error]`、`[secret_missing]` 與 `retryable=true|false`；錯誤字串經 `redactWebhookText()` 遮罩密鑰與 URL query）。
 - **入站 callback**（可嵌入模組，對齊 Hybrid Local Gateway 決策 #8；`hail webhook serve` 只是它內建的 loopback 載體）：
   - `POST http://127.0.0.1:8787/hail/webhook/callback[/<alias>]`，別名取自 `x-hail-webhook` 標頭或路徑尾段；只接受 `auth.type=hmac` 節點（否則 `401 webhook_callback_requires_hmac_auth`）。
   - 驗簽同出站契約 + 時間戳容忍窗（預設 5 分鐘，`401 invalid_signature`）；body 上限 256KB（`413 payload_too_large`）；缺／錯 `ask_id` → `404 unknown_ask`；`ask_id` 非發往該節點 → `403 ask_target_mismatch`。
   - 入站一律以 **Pointer Envelope** 寫入本地 SQLite 並以 `dispatchMessage()` 喚醒原發訊本機 Agent（走原 Harness `deliver()`／workspace `hostWake()` 路徑）。
   - Loop Guard：`hop_count` 由 `parent.hop_count + 1` 推導，外部聲稱更低一律不採信（只取較大值）；`max_hops` 沿用 parent（外部不可放寬）；達 `max_hops` 時 Router 強制 `expects_reply=false` 並回報 `loop_guard_capped: true`。
-- **測試**：`test/webhook-adapter.test.mjs`（簽章、設定／CLI、HTTP 回應映射、secret 不洩漏、callback 驗簽／授權／Loop Guard、PoC-1 模擬 Bot 完整回圈）。
+  - **Wake-rate cap**：同一原發訊 session 所有 webhook 節點合計預設最多 5 次 callback／60 秒；SQLite `BEGIN IMMEDIATE` 原子計數，可跨 Gateway 重啟與並行請求保留上限；超限回 `429 wake_rate_limited` 並帶 `retry_after_ms`。同一 `ask_id` 只接受一次 callback，重複回呼回 `409 ask_already_replied`，不再寫入訊息或喚醒。
+- **測試**：`test/webhook-adapter.test.mjs`（簽章、設定／CLI、HTTP 回應映射、secret 不洩漏、callback 驗簽／授權／Loop Guard／wake-rate cap（含 server restart）／duplicate ask 防護、PoC-1 模擬 Bot 完整回圈）。
 
 ## 2. Workspace adapters（宿主端）
 
@@ -109,7 +110,7 @@ pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` �
 5. **`jcode` 沒有 install bridge**：presence 依賴 agent 自願維持 `hail watch`；`antigravity` 已由 `SessionStart` hook 自動註冊、由 `PreInvocation`/`Stop` hook 保底補收，但因 hook 子行程拿不到 `ANTIGRAVITY_LS_ADDRESS`/`ANTIGRAVITY_CSRF_TOKEN`，仍需跑一次 `hail reg` 升級為 `agentapi` 即時直投。
 6. **遠端（`machine` / `connect`）只有訊息透傳**，不交換 presence；`who` 看不到遠端 session（Transport Adapter 抽象與 relay 佇列已於 `remote.transport-abstraction` 落地，presence 與 `mcp` transport 屬後續 stage）。
 7. **pi bridge 換版需重啟 pi 才生效**；bridge 內嵌的 node 路徑已改為 fnm `aliases/default`（避免 `fnm_multishells/*` 被清理後失效）。
-8. **Webhook Bot 節點尚無真實外部 Bot 實機驗證**：PoC-1 以模擬 HTTP Webhook Bot 完成「`hail ask` → 簽章 POST → 簽章 callback → 原發訊者被喚醒」閉環自動測試；真實外部服務（Grok Bot／Muse 等）待後續 stage（`cloudbots.muse-bot-bridge` 等）實機對接。callback 端點目前只綁 loopback（`hail webhook serve` 或未來 Local Gateway 掛載），未做入站 replay cache（同一簽章 body 在 5 分鐘容忍窗內可被重送，`ask_id` 已回覆後再次 callback 會再寫一筆回覆訊息）；`hail webhook serve` 無常駐 Supervisor，重啟需人工／Local Gateway 負責。
+8. **Webhook Bot 節點尚無真實外部 Bot 實機驗證**：PoC-1 以模擬 HTTP Webhook Bot 完成「`hail ask` → 簽章 POST → 簽章 callback → 原發訊者被喚醒」閉環自動測試；真實外部服務（Grok Bot／Muse 等）待後續 stage（`cloudbots.muse-bot-bridge` 等）實機對接。callback 端點目前只綁 loopback（`hail webhook serve` 或未來 Local Gateway 掛載）；5 次／60 秒／原發訊 session 的 SQLite 持久化 wake-rate cap 與已回覆 ask 的 duplicate 防護已實作（超限回 429 並帶 `Retry-After`）；但沒有簽章 nonce cache（同一未回覆 ask 的 callback 可在 5 分鐘時間戳窗內重送，仍受 wake-rate cap 限制；ask 首次成功後會回 409）。`hail webhook serve` 無常駐 Supervisor，重啟需人工／Local Gateway 負責。
 
 ## 5. 身分 / 別名 / 存活規則（速查）
 
@@ -130,4 +131,4 @@ pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` �
 
 - 本文件以**程式碼**為準；表格每一列都要能對回 `src/adapters/harness/*.mjs` 或 `src/adapters/workspace/*.mjs`。
 - 改動 adapter 行為時同步更新對應列，並執行 `node --test test/*.test.mjs`。
-- 目前測試涵蓋：身分鏈（pi / orca / pid fallback / jcode / agy）、host-file 提示、別名語意、TTL 存活、legacy 收編、`reg` 冪等、SQLite WAL 併發開庫與 migration、Claude Code `asyncRewake` 與 owner-token 取代、Wave 1 pointer/receipt/`whoami`/`doctor`、`last_activity_at`/`current_tool` 活性分離、`herdr`/`orca` `readScreen()`、4 家 `readTranscript()` 32KB 尾讀及 `hail peek` 防注入與 `HAIL_PEEK_DISABLE=1`、webhook 簽章／出站映射／入站 callback 與 PoC-1（`test/webhook-adapter.test.mjs`）。
+- 目前測試涵蓋：身分鏈（pi / orca / pid fallback / jcode / agy）、host-file 提示、別名語意、TTL 存活、legacy 收編、`reg` 冪等、SQLite WAL 併發開庫與 migration、Claude Code `asyncRewake` 與 owner-token 取代、Wave 1 pointer/receipt/`whoami`/`doctor`、`last_activity_at`/`current_tool` 活性分離、`herdr`/`orca` `readScreen()`、4 家 `readTranscript()` 32KB 尾讀及 `hail peek` 防注入與 `HAIL_PEEK_DISABLE=1`、webhook 簽章／出站映射／入站 callback、SQLite 持久化 wake-rate cap／duplicate callback 防護與 PoC-1（`test/webhook-adapter.test.mjs`）。

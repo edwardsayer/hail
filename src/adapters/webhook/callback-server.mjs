@@ -1,6 +1,6 @@
 import http from "node:http";
 import { HailError } from "../../errors.mjs";
-import { openStore, getMessage, getSession } from "../../store.mjs";
+import { consumeWebhookCallbackSlot, openStore, getMessage, getSession } from "../../store.mjs";
 import { dispatchMessage } from "../../router.mjs";
 import { createHarnessRegistry } from "../harness/registry.mjs";
 import { createWorkspaceRegistry } from "../workspace/registry.mjs";
@@ -33,12 +33,22 @@ import {
 
 export const MAX_CALLBACK_BODY_BYTES = 256 * 1024;
 export const MAX_CALLBACK_TEXT_LENGTH = 64 * 1024;
+export const DEFAULT_CALLBACK_WAKE_WINDOW_MS = 60 * 1000;
+export const DEFAULT_CALLBACK_MAX_WAKES = 5;
 
-function callbackError(message, code) {
-  return new HailError(message, { code, retryable: false });
+function callbackError(message, code, details) {
+  return new HailError(message, { code, retryable: false, details });
 }
 
-export async function ingestWebhookCallback({ store, registry, alias, payload } = {}) {
+export async function ingestWebhookCallback({
+  store,
+  registry,
+  alias,
+  payload,
+  now = Date.now(),
+  wakeWindowMs = DEFAULT_CALLBACK_WAKE_WINDOW_MS,
+  maxWakes = DEFAULT_CALLBACK_MAX_WAKES,
+} = {}) {
   const name = String(alias || "").trim();
   if (!name) throw callbackError("webhook alias is required.", "invalid_callback");
   const botSessionId = webhookSessionId(name);
@@ -59,6 +69,28 @@ export async function ingestWebhookCallback({ store, registry, alias, payload } 
   if (!parent) throw callbackError(`unknown ask_id: ${askRef}`, "unknown_ask");
   if (parent.to_session !== botSessionId && parent.to_name !== name) {
     throw callbackError(`ask_id ${askRef} is not addressed to webhook node ${name}.`, "ask_target_mismatch");
+  }
+  if (!parent.expects_reply) {
+    throw callbackError(`ask_id ${askRef} does not accept a reply.`, "ask_not_replyable");
+  }
+  if (parent.replied_at) {
+    throw callbackError(`ask_id ${askRef} has already received a callback reply.`, "ask_already_replied");
+  }
+
+  // 限制所有 Webhook Bot 對同一個原發訊 session 的喚醒頻率；計數器在 SQLite
+  // BEGIN IMMEDIATE 交易中更新，可跨 process／Gateway 重啟保持上限且避免併發超額。
+  const wakeSlot = consumeWebhookCallbackSlot(store.db, parent.from_session, {
+    now,
+    windowMs: wakeWindowMs,
+    maxRequests: maxWakes,
+  });
+  if (!wakeSlot.allowed) {
+    const retryAfterSec = Math.max(1, Math.ceil(wakeSlot.retryAfterMs / 1000));
+    throw callbackError(
+      `webhook callback wake rate limit reached; retry after ${retryAfterSec}s.`,
+      "wake_rate_limited",
+      { retry_after_ms: wakeSlot.retryAfterMs }
+    );
   }
 
   // 外部不可信：hop_count 只能往上加，不能低報；max_hops 沿用原始訊息，不允許外部放寬。
@@ -143,6 +175,9 @@ const ERROR_STATUS = {
   webhook_callback_requires_hmac_auth: 401,
   webhook_secret_unavailable: 401,
   ask_target_mismatch: 403,
+  ask_not_replyable: 409,
+  ask_already_replied: 409,
+  wake_rate_limited: 429,
 };
 
 function mapErrorStatus(error) {
@@ -162,6 +197,8 @@ export function createWebhookCallbackHandler({
   now = () => Date.now(),
   toleranceMs = DEFAULT_SIGNATURE_TOLERANCE_MS,
   maxBodyBytes = MAX_CALLBACK_BODY_BYTES,
+  maxWakes = DEFAULT_CALLBACK_MAX_WAKES,
+  wakeWindowMs = DEFAULT_CALLBACK_WAKE_WINDOW_MS,
   callbackPath = WEBHOOK_CALLBACK_PATH,
 } = {}) {
   if (!store?.db) throw new Error("createWebhookCallbackHandler requires a store.");
@@ -218,12 +255,13 @@ export function createWebhookCallbackHandler({
         });
       }
 
+      const currentNow = now();
       const verdict = verifyWebhookSignature({
         secret: auth.secret,
         timestamp: req.headers[WEBHOOK_TIMESTAMP_HEADER],
         body: rawBody,
         signature: req.headers[WEBHOOK_SIGNATURE_HEADER],
-        now: now(),
+        now: currentNow,
         toleranceMs,
       });
       if (!verdict.ok) {
@@ -237,12 +275,28 @@ export function createWebhookCallbackHandler({
         return send(400, { ok: false, code: "invalid_json", error: "callback body is not valid JSON" });
       }
 
-      const result = await ingestWebhookCallback({ store, registry, alias, payload });
+      const result = await ingestWebhookCallback({
+        store,
+        registry,
+        alias,
+        payload,
+        now: currentNow,
+        wakeWindowMs,
+        maxWakes,
+      });
       return send(200, { ok: true, ...result });
     } catch (error) {
       const code = error?.code || "callback_failed";
       const message = redactWebhookText(error?.message || "callback failed", []).slice(0, 240);
-      return send(mapErrorStatus(error), { ok: false, code, error: message });
+      if (code === "wake_rate_limited" && Number(error?.details?.retry_after_ms) > 0) {
+        res.setHeader("retry-after", String(Math.max(1, Math.ceil(error.details.retry_after_ms / 1000))));
+      }
+      return send(mapErrorStatus(error), {
+        ok: false,
+        code,
+        error: message,
+        ...(error?.details ? { details: error.details } : {}),
+      });
     }
   };
 }
@@ -261,6 +315,8 @@ export async function startWebhookCallbackServer({
   now,
   toleranceMs,
   maxBodyBytes,
+  maxWakes = DEFAULT_CALLBACK_MAX_WAKES,
+  wakeWindowMs = DEFAULT_CALLBACK_WAKE_WINDOW_MS,
   store: injectedStore,
 } = {}) {
   const store = injectedStore || openStore(home);
@@ -278,6 +334,8 @@ export async function startWebhookCallbackServer({
     now,
     toleranceMs,
     maxBodyBytes,
+    maxWakes,
+    wakeWindowMs,
     callbackPath,
   });
   const server = http.createServer((req, res) => {
