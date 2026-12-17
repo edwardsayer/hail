@@ -3,7 +3,11 @@ schema_version: 2
 track: core
 tags: [hail, core, wave-3, security, difc, room, delegation, testing]
 stage: security-difc-governance
-status: backlog
+status: doing
+worktree: D:\GitDev\hail-wt-core
+branch: feat/core
+authorized_through: local_integration
+authorization_ref: "2026-12-17 16:49 使用者指令「授權 hail-core 執行後續工項」"
 specs:
   - specs/hail.architecture.md
   - specs/proposals/security-governance-and-diagnostics-proposal.md
@@ -11,15 +15,20 @@ depends_on:
   - core.peer-inspection-activity
 history:
   - "2026-12-17: 自 dev/backlog.md Wave 3 #6 與 security-diagnostics 提案轉換立案"
+  - "2026-12-17: 依 16:49 使用者授權轉為 doing，於 D:\\GitDev\\hail-wt-core（feat/core）開始實作"
+wait_on: external
+wait_release_condition: external: hail-main 將 feat/core 合入 master 後由本軌執行 finalize 歸檔
+wait_summary: feat/core 已交付驗證通過（87/87），因遵循嚴禁修改 D:\GitDev\hail (master) 工作樹之限制，待 hail-main 整合
+wait_since: 2026-12-17
 ---
 # Stage: core.security-difc-governance — Router 安全治理（Room 隔離 / `Writer` / DIFC / 委託邊界）與 Trace 測試
 
 ## 1. 現況摘要
-- 進度：完成 0；移交 0
-- 當前焦點：待 Wave 2 (`core.peer-inspection-activity`) 完成後排入，作為跨網開放前置安全門檻
-- 阻塞：依賴 `core.peer-inspection-activity`
-- 下一步：獲授權轉為 `todo` 後，設計 Room ACL、DIFC Taint 與 Delegation schema 並實作 Router 守衛
-- 最後更新：2026-12-17
+- 進度：完成 5；移交 0
+- 當前焦點：已交付、待整合（`feat/core` `8b3e0ae` 已通過全量測試 87/87，待 `hail-main` 將 `feat/core` 合入 `master` 後完成 finalize 歸檔並解鎖 `remote.mcp2cli-transport`）
+- 阻塞：無（等待外部合入主線）
+- 下一步：待 `hail-main` 執行 `feat/core --no-ff` 合入 `master` 後完成 finalize 歸檔，並接續執行 `core.scheduled-callback-macro`
+- 最後更新：2026-12-17（R1）
 
 ## 2. 目標與範圍
 在 `hail peek` 普及與 Wave 4 跨網開放前，於 Router 與 SQLite 層落地強制性安全防線：
@@ -36,13 +45,34 @@ history:
 - 隨機交錯 Trace 測試種子管理與不變性斷言集合
 
 ## 3. 工項清單
-- [ ] Room 隔離驗證與 `--cross-room` 顯式選項
-- [ ] `--role writer` 註冊與唯寫權限攔截（`drain`/`tail`/`peek`）
-- [ ] 輕量 DIFC `taint_labels` 傳染與 `@all`／跨房外洩阻斷（`ifc_flow_blocked`）
-- [ ] `--parent` / `--allow-rooms` / `--max-hops` / `--no-peek` 委託邊界強制執行
-- [ ] 狀態機隨機交錯 Trace 不變性測試集落地並通過 `node --test test/*.test.mjs`
+- [x] Room 隔離驗證與 `--cross-room` 顯式選項
+- [x] `--role writer` 註冊與唯寫權限攔截（`drain`/`tail`/`peek`）
+- [x] 輕量 DIFC `taint_labels` 傳染與 `@all`／跨房外洩阻斷（`ifc_flow_blocked`）
+- [x] `--parent` / `--allow-rooms` / `--max-hops` / `--no-peek` 委託邊界強制執行
+- [x] 狀態機隨機交錯 Trace 不變性測試集落地並通過 `node --test test/*.test.mjs`
 
 ## 4. DoD 出口標準
 - 既有預設 `global` room 工作流零破壞；受限／tainted session 無法透過 `@all` 或未授權跨房外洩資訊。
 - Trace 測試覆蓋 `unread_count` 一致性、無重複消費、`rewake` 取代與別名唯一鍵不變性。
 - `node --test test/*.test.mjs` 全數通過。
+
+## 5. 輪次記錄
+### R1（2026-12-17）：完成 core.security-difc-governance 全部實作與 Trace 驗證（已交付、待整合）
+- 授權依據：2026-12-17 16:49 使用者指令「授權 hail-core 執行後續工項」（`authorized_through: local_integration`）；遵循 `TRACK-core.md` 與 `AGENTS.md` 限制及禁止修改 `D:\GitDev\hail`（`master`）工作樹規範。
+- 做了什麼：
+  1. `src/store.mjs`：新增 `room_acl` 表、`sessions.role`／`sensitivity_labels_json`／`taint_labels_json`／`delegation_json` 與 `messages.sensitivity_labels_json` 遷移，實作 `setRoomPolicy()`、`getRoomPolicy()`、`listRoomPolicies()`、`addSessionTaintLabels()`、room 範圍過濾 `getUnreadMessages()`，並確保 `upsertSession()` 保留既有 `room`/`role`/`taint_labels`/`delegation` 與準確 `unread_count`。
+  2. `src/policy.mjs`：實作 `validateRole()`、`normalizeDelegation()`、`assertCanRead()`、`assertCanPeek()`、`evaluateRoomPolicy()`、`evaluateDelegationPolicy()`、`evaluateIfcFlow()`。
+  3. `src/router.mjs`、`src/peek.mjs`、`src/hooks.mjs`、`bin/hail.mjs`：落地預設 Room 隔離（顯式 `--cross-room` 跨房）、`--role writer` 唯寫攔截（拒絕 `drain`/`read`/`watch`/`tail`/`peek`）、DIFC `taint_labels` 傳染與 `@all`／未授權外發阻斷（`ifc_flow_blocked`／`--allow-ifc-override`）、父子委託約束（`--parent`/`--allow-rooms`/`--max-hops`/`--no-peek`）及 `hail room set|get|ls` 指令。
+  4. `test/security-difc-trace.test.mjs`：新增 Room 隔離、`writer` 角色、DIFC Taint、委託邊界及 3 種子 × 150 步狀態機隨機交錯 Trace 不變性測試，並同步 `src/skill.mjs`、`skills/hail/SKILL.md`、`dev/adapters-status.md`、`dev/specs/hail.architecture.md` 與 `dev/origin-journey.md`。
+- 回合結果：checkpoint
+- 回合出口：continue
+- 證據：diff: repo=D:\GitDev\hail-wt-core (branch=feat/core) base=b7a15cc head=8b3e0ae (bin/hail.mjs, src/store.mjs, src/policy.mjs, src/router.mjs, src/peek.mjs, src/hooks.mjs, src/skill.mjs, skills/hail/SKILL.md, dev/adapters-status.md, dev/specs/hail.architecture.md, dev/origin-journey.md, test/security-difc-trace.test.mjs)
+- 證據：command: node --test test/*.test.mjs → PASS (87/87, 0 fail, 0 skipped)
+- 證據：command: node bin/hail.mjs --help && node bin/hail.mjs --skill → PASS
+- 證據：checkpoint: planning/STAGE-core.security-difc-governance.md#1-現況摘要
+- 解除條件：external: hail-main 將 feat/core 合入 master 後由本軌執行 finalize 歸檔
+- Spec：已同步（dev/adapters-status.md、dev/specs/hail.architecture.md、dev/origin-journey.md、src/skill.mjs、skills/hail/SKILL.md）
+- 續接：5 項工項與 DoD 驗證均已於 `D:\GitDev\hail-wt-core`（`feat/core` `8b3e0ae`）完成，依工作樹隔離限制未修改 `D:\GitDev\hail`（`master`），待主線合入後執行 finalize 歸檔並續作 `core.scheduled-callback-macro`。
+- 下一步：待 `hail-main` 將 `feat/core` 合入 `master` 後執行 finalize 歸檔，並啟動 `core.scheduled-callback-macro`
+<!-- track-next:1 -->
+<!-- track-exit:1 -->

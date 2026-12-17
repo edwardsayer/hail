@@ -103,6 +103,13 @@ description: Cross-harness CLI walkie-talkie for multi-agent messaging and idle 
   the reply is written as a pointer-envelope doorbell and wakes the original local asker.
   `hop_count` is derived as parent+1 (never lowered) and capped by the parent's `max_hops`.
 
+## Security Governance (Room ACL, Writer Role, DIFC & Delegation)
+
+- Room isolation: `dispatchMessage` and `drainInbox` isolate by `room` by default (pass `--cross-room` to cross rooms). Manage room policies via `hail room set <room> [--restricted] [--label <tag>]`, `hail room get <room>`, `hail room ls`.
+- Write-only role: `hail reg --role writer` allows outbound `send`/`ask`/`reply`, while blocking `drain`, `read`, `watch`, `tail`, and `peek` (`forbidden_role`).
+- DIFC taint: reading a restricted room or `peek`ing a labeled peer taints the caller (`taint_labels`). Tainted sessions are blocked from `@all` or uncleared recipients (`ifc_flow_blocked`) unless explicitly overridden with `--allow-ifc-override`.
+- Parent-child delegation: `hail reg --parent <sid> --allow-rooms <r1,r2> --max-hops <n> [--no-peek]` enforces allowed rooms, hop ceilings, and peek denial at the router.
+
 ## Protocol Rules (Loop Guard)
 
 1. Always check the `expects_reply` attribute on incoming `<hail ...>` envelopes.

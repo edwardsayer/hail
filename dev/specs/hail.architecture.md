@@ -290,7 +290,7 @@ sequenceDiagram
 
 ## 實作現況與限制
 
-- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／預留 `mcp`）、relay 重連與跨機 Loop Guard、跨宿主活性分離與 `hail peek`、以及出站 `webhook` Harness Adapter 與入站 HMAC callback 模組均已實作；`node --test test/*.test.mjs` 全數通過（82 tests）。
+- **目前狀態**：核心 CLI、Harness／Workspace adapters、hook bridge、install/uninstall、Transport Adapter（`ssh`／`via`／預留 `mcp`）、relay 重連與跨機 Loop Guard、跨宿主活性分離與 `hail peek`、出站 `webhook` Harness Adapter 與入站 HMAC callback 模組、以及 Router 安全治理（Room ACL／`writer`／DIFC／委託邊界）均已實作；`node --test test/*.test.mjs` 全數通過（87 tests）。
 - **已驗證前提**：
   - `concord inbox watch --once` 配合 `ANTIGRAVITY_AGENTAPI_EXE` 清理可作為 Agy 喚醒器（2026-12-01 實測通過）。
   - Agy 會把 `ANTIGRAVITY_CONVERSATION_ID`（當前 conversation id）、`ANTIGRAVITY_LS_ADDRESS`、`ANTIGRAVITY_CSRF_TOKEN` 注入 agent 執行指令的 shell 環境；此為 `agy.exe` 內嵌工具文件的明文說明（2026-12-06 以 binary 靜態檢視確認，同時其 `.cmd` shim 亦會設定該變數），故可作為穩定身分來源。
@@ -305,6 +305,7 @@ sequenceDiagram
   - Herdr tab 查詢有 2 秒 timeout 與 graceful fallback（回到 `HC_TERMINAL_ID`）；合成 env（測試）不會 spawn `hc`。
 - **2026-12-17（Wave 2 `core.peer-inspection-activity`）**：在 `store.mjs` 分離心跳 `last_seen_at` 與真實工作活動 `last_activity_at`／`current_tool`，並由 `pi` bridge、各家 hooks 與 `acp-host`（`reportHostActivity`／`reportAcpEvent`）同步；補齊 `herdr`/`orca` `readScreen()`（嚴格過濾 Orca `draft`）、4 家 Harness 32KB 反向尾讀 `readTranscript()`（`src/transcript.mjs`），以及嚴格唯讀的 `hail peek`（`<hail-peek>` 防注入框架與 `HAIL_PEEK_DISABLE=1`）。
 - **2026-12-17（Wave 4 `cloudbots.webhook-adapter`）**：新增出站 `webhook` Harness Adapter（`src/adapters/harness/webhook.mjs`）：`~/.hail/webhooks.json` 註冊外部 HTTP Bot 節點（`endpoint_url`／`callback_url`／`auth` 只存 env 變數名，`hail webhook add|ls|rm|serve`），節點以 `session_id=webhook:<alias>`、`harness=webhook` 寫入 session row，`hail send|ask <alias>` 走原 Router；`deliver()` 以 HMAC-SHA256 簽章（`x-hail-signature: sha256=HMAC-SHA256(secret, "<timestamp>.<rawBody>")`）POST JSON，HTTP 2xx → `accepted_by_transport`（寫 `accepted_at`）、非 2xx／逾時／網路錯誤／缺設定或密鑰 env → `failed`（Router 新增 `failed` 與 inline `accepted_by_transport` 回條映射，`dispatchMessage` 於 `delivery="failed"` 時回 `ok=false`）。入站 callback 為可嵌入的 loopback HTTP 模組（`src/adapters/webhook/callback-server.mjs`，對齊設計決策 #8 的選配 Local Gateway）：強制 `auth.type=hmac` 驗簽＋ 5 分鐘時間戳容忍窗、`ask_id` 對帳（必須是發往該節點的原始訊息）、Pointer Envelope 門鈴寫入本地 SQLite 並喚醒原發訊本機 Agent；`hop_count` 由 `parent.hop_count + 1` 推導（外部不可低報）、`max_hops` 沿用 parent，Loop Guard 於 `hop_count >= max_hops` 強制降 `expects_reply`。
+- **2026-12-17（Wave 3 `core.security-difc-governance`）**：新增 `src/policy.mjs` 與 `store.mjs` `room_acl`／`role`／`sensitivity_labels_json`／`taint_labels_json`／`delegation_json`：預設嚴格 Room 隔離（顯式 `--cross-room` 跨房）、`--role writer` 唯寫攔截（拒絕 `drain`/`read`/`watch`/`tail`/`peek`，`forbidden_role`）、輕量 DIFC Taint 傳染與 `@all`／未授權外發阻斷（`ifc_flow_blocked`，支援 `--allow-ifc-override`）、以及父子委託約束（`--parent`／`--allow-rooms`／`--max-hops`／`--no-peek`），並補齊 3 種子 × 150 步狀態機隨機交錯 Trace 不變性測試（`test/security-difc-trace.test.mjs`）。
 - **待實作驗證**：T3 Code Adapter（維持 backlog）、`mcp` Transport（`mcp2cli` 整合與 cursor 離線補收）、雲端中樞與實際遠端主機（VPS/SSH）上的長時間重連穩定度，將於後續實作 stage 驗證後回填此節。
 
 ---

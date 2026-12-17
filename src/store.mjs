@@ -78,6 +78,10 @@ function migrateSchema(db) {
         harness TEXT NOT NULL,
         cwd TEXT NOT NULL,
         room TEXT NOT NULL DEFAULT 'global',
+        role TEXT NOT NULL DEFAULT 'peer',
+        sensitivity_labels_json TEXT NOT NULL DEFAULT '[]',
+        taint_labels_json TEXT NOT NULL DEFAULT '[]',
+        delegation_json TEXT NOT NULL DEFAULT '',
         status TEXT NOT NULL DEFAULT 'idle',
         detail TEXT DEFAULT '',
         current_tool TEXT NOT NULL DEFAULT '',
@@ -106,6 +110,7 @@ function migrateSchema(db) {
         to_session TEXT NOT NULL,
         to_name TEXT NOT NULL,
         room TEXT NOT NULL DEFAULT 'global',
+        sensitivity_labels_json TEXT NOT NULL DEFAULT '[]',
         text TEXT NOT NULL,
         attachments_json TEXT NOT NULL DEFAULT '[]',
         expects_reply INTEGER NOT NULL DEFAULT 0,
@@ -141,6 +146,12 @@ function migrateSchema(db) {
       );
       CREATE INDEX IF NOT EXISTS idx_broadcast_suppression_route
         ON broadcast_suppressions(recipient_session, sender_session, reply_used_at);
+      CREATE TABLE IF NOT EXISTS room_acl (
+        room TEXT PRIMARY KEY,
+        sensitivity_labels_json TEXT NOT NULL DEFAULT '[]',
+        restricted INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
     `);
 
     const existing = new Set(db.prepare("PRAGMA table_info(sessions)").all().map((c) => c.name));
@@ -153,6 +164,10 @@ function migrateSchema(db) {
       ["name_key", "name_key TEXT NOT NULL DEFAULT ''"],
       ["last_activity_at", "last_activity_at INTEGER"],
       ["current_tool", "current_tool TEXT NOT NULL DEFAULT ''"],
+      ["role", "role TEXT NOT NULL DEFAULT 'peer'"],
+      ["sensitivity_labels_json", "sensitivity_labels_json TEXT NOT NULL DEFAULT '[]'"],
+      ["taint_labels_json", "taint_labels_json TEXT NOT NULL DEFAULT '[]'"],
+      ["delegation_json", "delegation_json TEXT NOT NULL DEFAULT ''"],
     ];
     for (const [column, ddl] of additions) {
       if (!existing.has(column)) db.exec(`ALTER TABLE sessions ADD COLUMN ${ddl}`);
@@ -168,6 +183,9 @@ function migrateSchema(db) {
     // Wave 4 遠端中繼回條：queued_at_relay（暫存於中繼佇列時間）／relayed_at（經 Relay 拉回或推送時間）。
     if (!messageColumns.has("queued_at_relay")) db.exec("ALTER TABLE messages ADD COLUMN queued_at_relay INTEGER");
     if (!messageColumns.has("relayed_at")) db.exec("ALTER TABLE messages ADD COLUMN relayed_at INTEGER");
+    if (!messageColumns.has("sensitivity_labels_json")) {
+      db.exec("ALTER TABLE messages ADD COLUMN sensitivity_labels_json TEXT NOT NULL DEFAULT '[]'");
+    }
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_broadcast_recipient
       ON messages(broadcast_id, to_session) WHERE broadcast_id IS NOT NULL`);
 
@@ -197,6 +215,72 @@ function migrateSchema(db) {
   }
 }
 
+export function normalizeLabels(input) {
+  const items = Array.isArray(input)
+    ? input.flatMap((v) => String(v ?? "").split(","))
+    : typeof input === "string"
+      ? input.split(",")
+      : [];
+  const set = new Set();
+  for (const raw of items) {
+    const clean = raw.trim();
+    if (clean) set.add(clean);
+  }
+  return [...set].sort();
+}
+
+export function setRoomPolicy(db, room, { restricted = false, sensitivityLabels = [] } = {}) {
+  const roomName = String(room || "").trim() || "global";
+  const labels = normalizeLabels(sensitivityLabels);
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO room_acl (room, sensitivity_labels_json, restricted, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(room) DO UPDATE SET
+      sensitivity_labels_json = excluded.sensitivity_labels_json,
+      restricted = excluded.restricted,
+      updated_at = excluded.updated_at
+  `).run(roomName, JSON.stringify(labels), restricted ? 1 : 0, now);
+  return getRoomPolicy(db, roomName);
+}
+
+export function getRoomPolicy(db, room) {
+  const roomName = String(room || "").trim() || "global";
+  const row = db.prepare("SELECT * FROM room_acl WHERE room = ?").get(roomName);
+  if (!row) return null;
+  return {
+    room: row.room,
+    restricted: Boolean(row.restricted),
+    sensitivity_labels: safeJsonParse(row.sensitivity_labels_json, []),
+    updated_at: row.updated_at,
+  };
+}
+
+export function listRoomPolicies(db) {
+  return db
+    .prepare("SELECT * FROM room_acl ORDER BY room ASC")
+    .all()
+    .map((row) => ({
+      room: row.room,
+      restricted: Boolean(row.restricted),
+      sensitivity_labels: safeJsonParse(row.sensitivity_labels_json, []),
+      updated_at: row.updated_at,
+    }));
+}
+
+export function addSessionTaintLabels(db, sessionId, labels) {
+  const additions = normalizeLabels(labels);
+  if (!sessionId || additions.length === 0) return getSession(db, sessionId);
+  const existing = getSession(db, sessionId);
+  if (!existing) return null;
+  const merged = normalizeLabels([...(existing.taint_labels || []), ...additions]);
+  db.prepare("UPDATE sessions SET taint_labels_json = ? WHERE session_id = ?").run(
+    JSON.stringify(merged),
+    existing.session_id
+  );
+  return getSession(db, existing.session_id);
+}
+
 export function upsertSession(db, session) {
   const now = Date.now();
   db.exec("BEGIN IMMEDIATE");
@@ -219,13 +303,40 @@ export function upsertSession(db, session) {
         ? String(session.current_tool || "")
         : existing?.current_tool || "";
     const resolvedActivityAt = session.last_activity_at ?? null;
+    const resolvedRoom =
+      session.room !== undefined ? String(session.room || "").trim() || "global" : existing?.room || "global";
+    const resolvedRole =
+      session.role !== undefined ? String(session.role || "").trim() || "peer" : existing?.role || "peer";
+    const resolvedSensitivity =
+      session.sensitivity_labels !== undefined
+        ? normalizeLabels(session.sensitivity_labels)
+        : existing
+          ? safeJsonParse(existing.sensitivity_labels_json, [])
+          : [];
+    const existingTaint = existing ? safeJsonParse(existing.taint_labels_json, []) : [];
+    const resolvedTaint =
+      session.taint_labels !== undefined
+        ? normalizeLabels([...existingTaint, ...normalizeLabels(session.taint_labels)])
+        : existingTaint;
+    const existingDelegation = existing?.delegation_json ? safeJsonParse(existing.delegation_json, null) : null;
+    const resolvedDelegation = session.delegation !== undefined ? session.delegation : existingDelegation;
+    const resolvedUnread =
+      session.unread_count !== undefined
+        ? session.unread_count
+        : existing
+          ? existing.unread_count
+          : countUnread(db, { sessionId: session.session_id, name: alias });
     const stmt = db.prepare(`
       INSERT INTO sessions (
-        session_id, name, name_base, name_key, harness, cwd, room, status, detail, current_tool, pid, capabilities_json,
+        session_id, name, name_base, name_key, harness, cwd, room, role,
+        sensitivity_labels_json, taint_labels_json, delegation_json,
+        status, detail, current_tool, pid, capabilities_json,
         workspace_type, workspace_target, id_source, pid_source, name_is_default,
         unread_count, last_activity_at, last_seen_at, created_at
       ) VALUES (
-        @session_id, @name, @name_base, @name_key, @harness, @cwd, @room, @status, @detail, @current_tool, @pid, @capabilities_json,
+        @session_id, @name, @name_base, @name_key, @harness, @cwd, @room, @role,
+        @sensitivity_labels_json, @taint_labels_json, @delegation_json,
+        @status, @detail, @current_tool, @pid, @capabilities_json,
         @workspace_type, @workspace_target, @id_source, @pid_source, @name_is_default,
         @unread_count, @last_activity_at, @now, @now
       )
@@ -237,6 +348,10 @@ export function upsertSession(db, session) {
         harness = excluded.harness,
         cwd = excluded.cwd,
         room = excluded.room,
+        role = excluded.role,
+        sensitivity_labels_json = excluded.sensitivity_labels_json,
+        taint_labels_json = excluded.taint_labels_json,
+        delegation_json = excluded.delegation_json,
         status = excluded.status,
         detail = excluded.detail,
         current_tool = excluded.current_tool,
@@ -257,7 +372,11 @@ export function upsertSession(db, session) {
       name_is_default: isDefault ? 1 : 0,
       harness: session.harness,
       cwd: session.cwd,
-      room: session.room || "global",
+      room: resolvedRoom,
+      role: resolvedRole,
+      sensitivity_labels_json: JSON.stringify(resolvedSensitivity),
+      taint_labels_json: JSON.stringify(resolvedTaint),
+      delegation_json: resolvedDelegation ? JSON.stringify(resolvedDelegation) : "",
       status: resolvedStatus,
       detail: resolvedDetail,
       current_tool: resolvedTool,
@@ -267,7 +386,7 @@ export function upsertSession(db, session) {
       workspace_target: session.workspace_target || "",
       id_source: session.id_source || "",
       pid_source: session.pid_source || "",
-      unread_count: session.unread_count ?? 0,
+      unread_count: resolvedUnread,
       last_activity_at: resolvedActivityAt,
       now,
     });
@@ -465,12 +584,12 @@ export function insertMessage(db, msg) {
   const stmt = db.prepare(`
     INSERT INTO messages (
       message_id, ask_id, reply_to_id, from_session, from_name, to_session, to_name,
-      room, text, attachments_json, expects_reply, hop_count, max_hops, delivery_status,
+      room, sensitivity_labels_json, text, attachments_json, expects_reply, hop_count, max_hops, delivery_status,
       envelope_mode, receipt_detail, broadcast_id, is_broadcast, created_at, accepted_at, fetched_at,
       queued_at_relay, relayed_at
     ) VALUES (
       @message_id, @ask_id, @reply_to_id, @from_session, @from_name, @to_session, @to_name,
-      @room, @text, @attachments_json, @expects_reply, @hop_count, @max_hops, @delivery_status,
+      @room, @sensitivity_labels_json, @text, @attachments_json, @expects_reply, @hop_count, @max_hops, @delivery_status,
       @envelope_mode, @receipt_detail, @broadcast_id, @is_broadcast, @created_at, @accepted_at, @fetched_at,
       @queued_at_relay, @relayed_at
     )
@@ -484,6 +603,7 @@ export function insertMessage(db, msg) {
     to_session: msg.to_session,
     to_name: msg.to_name,
     room: msg.room || "global",
+    sensitivity_labels_json: JSON.stringify(normalizeLabels(msg.sensitivity_labels || [])),
     text: msg.text,
     attachments_json: JSON.stringify(msg.attachments || []),
     expects_reply: msg.expects_reply ? 1 : 0,
@@ -716,14 +836,24 @@ export function markMessageRead(db, messageId, { asAgentFetch = false } = {}) {
   return updated;
 }
 
-export function getUnreadMessages(db, { sessionId, name, markRead = false } = {}) {
-  const rows = db
-    .prepare(
-      `SELECT * FROM messages
-       WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR to_name = ?)
-       ORDER BY created_at ASC`
-    )
-    .all(sessionId, name || sessionId);
+export function getUnreadMessages(db, { sessionId, name, markRead = false, room, crossRoom = false } = {}) {
+  const filterByRoom = Boolean(room) && !crossRoom;
+  const rows = filterByRoom
+    ? db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE read_at IS NULL AND delivery_status != 'dispatching'
+             AND (to_session = ? OR to_name = ?) AND room = ?
+           ORDER BY created_at ASC`
+        )
+        .all(sessionId, name || sessionId, room)
+    : db
+        .prepare(
+          `SELECT * FROM messages
+           WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR to_name = ?)
+           ORDER BY created_at ASC`
+        )
+        .all(sessionId, name || sessionId);
   if (!markRead) return rows.map(hydrateMessage);
 
   const now = Date.now();
@@ -791,6 +921,10 @@ export function tailMessages(db, { limit = 20, room } = {}) {
 function hydrateSession(row) {
   return {
     ...row,
+    role: row.role || "peer",
+    sensitivity_labels: safeJsonParse(row.sensitivity_labels_json, []),
+    taint_labels: safeJsonParse(row.taint_labels_json, []),
+    delegation: row.delegation_json ? safeJsonParse(row.delegation_json, null) : null,
     capabilities: safeJsonParse(row.capabilities_json, []),
     name_is_default: row.name_is_default === undefined ? true : Boolean(row.name_is_default),
     last_activity_at: row.last_activity_at ?? null,
@@ -801,6 +935,7 @@ function hydrateSession(row) {
 function hydrateMessage(row) {
   return {
     ...row,
+    sensitivity_labels: safeJsonParse(row.sensitivity_labels_json, []),
     expects_reply: Boolean(row.expects_reply),
     attachments: safeJsonParse(row.attachments_json, []),
   };

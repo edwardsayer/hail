@@ -130,4 +130,4 @@ pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` �
 
 - 本文件以**程式碼**為準；表格每一列都要能對回 `src/adapters/harness/*.mjs` 或 `src/adapters/workspace/*.mjs`。
 - 改動 adapter 行為時同步更新對應列，並執行 `node --test test/*.test.mjs`。
-- 目前測試涵蓋：身分鏈（pi / orca / pid fallback / jcode / agy）、host-file 提示、別名語意、TTL 存活、legacy 收編、`reg` 冪等、SQLite WAL 併發開庫與 migration、Claude Code `asyncRewake` 與 owner-token 取代、Wave 1 pointer/receipt/`whoami`/`doctor`、`last_activity_at`/`current_tool` 活性分離、`herdr`/`orca` `readScreen()`、4 家 `readTranscript()` 32KB 尾讀及 `hail peek` 防注入與 `HAIL_PEEK_DISABLE=1`、webhook 簽章／出站映射／入站 callback 與 PoC-1（`test/webhook-adapter.test.mjs`）。
+- 目前測試涵蓋：身分鏈（pi / orca / pid fallback / jcode / agy）、host-file 提示、別名語意、TTL 存活、legacy 收編、`reg` 冪等、SQLite WAL 併發開庫與 migration、Claude Code `asyncRewake` 與 owner-token 取代、Wave 1 pointer/receipt/`whoami`/`doctor`、`last_activity_at`/`current_tool` 活性分離、`herdr`/`orca` `readScreen()`、4 家 `readTranscript()` 32KB 尾讀及 `hail peek` 防注入與 `HAIL_PEEK_DISABLE=1`、webhook 簽章／出站映射／入站 callback 與 PoC-1（`test/webhook-adapter.test.mjs`）、以及 Room 隔離／`writer` 角色／DIFC Taint／委託邊界與隨機 Trace 不變性測試（`test/security-difc-trace.test.mjs`）。

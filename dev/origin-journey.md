@@ -85,4 +85,5 @@
   - Wave 1 契約定型與診斷基線落地（2026-12-16）：區分 `inline` 與 `pointer` 門鈴邊界（`--delivery` / `hail read [--peek]`）、建立 `accepted_at` / `fetched_at` 多階段回條與唯讀 `hail msg <id>`、補齊嚴格唯讀 `hail whoami --json` 與 `who --json`（`name_base` / `alive` / `liveness_source`）及 `--json` 結構化錯誤，並新增 `hail doctor` 檢查 SQLite 健康、hook/bridge 版本漂移與在線 Session 可達性。
   - Wave 2 真實活性分離與跨宿主唯讀觀測（2026-12-17）：分離 `last_seen_at` 心跳與 `last_activity_at`／`current_tool`（由 `pi` bridge、hooks 與 `acp-host` 同步），並落地跨 Harness 32KB 反向 `readTranscript()`、`herdr`/`orca` `readScreen()`（過濾 `draft`）及 `<hail-peek>` 唯讀防注入 `hail peek` CLI。
   - Wave 4 出站 Webhook Bot 介接（2026-12-17）：新增 `webhook` Harness Adapter（`~/.hail/webhooks.json` 節點設定、`hail webhook add|ls|rm|serve`）、HMAC-SHA256 出站簽章與 `accepted_by_transport`／`failed` 回條映射，以及可嵌入選配 Local Gateway 的 loopback callback 端點（HMAC 驗簽、`ask_id` 對帳、Pointer Envelope 門鈴與 hop Loop Guard）；PoC-1 以模擬 HTTP Webhook Bot 完成 `hail ask` → 簽章 POST → 簽章 callback → 喚醒原發訊視窗的閉環。
-- 驗證基線：`node --test test/*.test.mjs`（9 支測試檔，82/82 通過）
+  - Wave 3 Router 安全治理與 Trace 不變性驗證（2026-12-17）：新增 `src/policy.mjs` 與 `room_acl` 實作預設 Room 隔離（`--cross-room`）、`--role writer` 唯寫角色、DIFC `taint_labels` 防 `@all` 外洩（`ifc_flow_blocked`／`--allow-ifc-override`）與父子委託約束（`--parent`／`--allow-rooms`／`--max-hops`／`--no-peek`），並以隨機交錯狀態機 Trace 測試驗證全系統不變性。
+- 驗證基線：`node --test test/*.test.mjs`（10 支測試檔，87/87 通過）
