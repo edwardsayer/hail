@@ -105,6 +105,7 @@ description: Cross-harness CLI walkie-talkie for multi-agent messaging and idle 
   `hail webhook serve [--port 8787 --host 127.0.0.1]` → `POST http://127.0.0.1:8787/hail/webhook/callback`
   Callbacks must carry a valid HMAC signature + timestamp within 5 minutes and the original `ask_id`;
   the reply is written as a pointer-envelope doorbell and wakes the original local asker.
+  Callbacks use a SQLite-backed sliding window capped at 5 per original local session per 60 seconds across Gateway restarts (excess replies receive HTTP 429); the callback claim and reply row commit atomically, so a local ask accepts only one callback even across processes (duplicates receive HTTP 409). Callbacks for asks originating from configured remote machines receive HTTP 409. HTTP 200 with `callback_persisted: true` confirms the reply was stored; check `wake_ok` separately because local wake delivery can fail after persistence, and the sender should not retry that ask. The stored parent message room must match the asker session room because callbacks do not inherit `--cross-room`; normally keep the asker, webhook node, and `--room` value aligned. Room/IFC-policy-filtered replies receive HTTP 409 with `callback_persisted: false` and a generic policy_filtered reason; no rate slot is consumed, and the sender may retry after fixing local policy. External callback text is tagged `external:webhook:<alias>`; reading it taints the local session, so core DIFC blocks forwarding it to targets without matching clearance.
   `hop_count` is derived as parent+1 (never lowered) and capped by the parent's `max_hops`.
 
 ## Daemonless Scheduled Callbacks & Macros
@@ -118,7 +119,7 @@ description: Cross-harness CLI walkie-talkie for multi-agent messaging and idle 
 
 - Room isolation: `dispatchMessage` and `drainInbox` isolate by `room` by default (pass `--cross-room` to cross rooms). Manage room policies via `hail room set <room> [--restricted] [--label <tag>]`, `hail room get <room>`, `hail room ls`.
 - Write-only role: `hail reg --role writer` allows outbound `send`/`ask`/`reply`, while blocking `drain`, `read`, `watch`, `tail`, and `peek` (`forbidden_role`).
-- DIFC taint: reading a restricted room or `peek`ing a labeled peer taints the caller (`taint_labels`). Tainted sessions are blocked from `@all` or uncleared recipients (`ifc_flow_blocked`) unless explicitly overridden with `--allow-ifc-override`.
+- DIFC taint: reading a restricted room, a sensitivity-labeled message through `read`/`drain`/`watch`/`tail`, or `peek`ing a labeled peer taints the caller (`taint_labels`). Tainted sessions are blocked from `@all` or uncleared recipients (`ifc_flow_blocked`) unless explicitly overridden with `--allow-ifc-override`.
 - Parent-child delegation: `hail reg --parent <sid> --allow-rooms <r1,r2> --max-hops <n> [--no-peek]` enforces allowed rooms, hop ceilings, and peek denial at the router.
 
 ## Protocol Rules (Loop Guard)

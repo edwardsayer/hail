@@ -17,6 +17,7 @@ import {
   addSessionTaintLabels,
   consumeBroadcastSuppression,
   countUnread,
+  consumeWebhookCallbackSlotInTransaction,
   deleteSession,
   getMessage,
   getBroadcastSuppression,
@@ -235,6 +236,8 @@ export async function dispatchMessage(
     fromFile = false,
     queuedAtRelay = null,
     relayedAt = null,
+    atomicReplyToId = null,
+    callbackRateLimit = null,
     messageId = null,
     createdAt = null,
   }
@@ -554,6 +557,7 @@ export async function dispatchMessage(
     explicitHopCount,
     maxHops: delRes.maxHops,
     expectsReply,
+    markParent: !atomicReplyToId,
   });
   const hopCount = hop.hopCount;
   let effectiveMaxHops = hop.maxHops;
@@ -573,6 +577,34 @@ export async function dispatchMessage(
   let msg;
   store.db.exec("BEGIN IMMEDIATE");
   try {
+    if (atomicReplyToId) {
+      // Callback duplicate claim and reply insert share one SQLite transaction. Multiple
+      // Gateway/callback processes therefore cannot both accept the same parent ask.
+      const claimed = store.db.prepare(`
+        UPDATE messages
+        SET replied_at = ?, delivery_status = 'replied'
+        WHERE message_id = ? AND replied_at IS NULL AND expects_reply = 1
+      `).run(callbackRateLimit?.now ?? Date.now(), atomicReplyToId);
+      if (claimed.changes !== 1) {
+        throw new HailError(`Ask ${atomicReplyToId} has already received a callback reply.`, {
+          code: "ask_already_replied",
+          retryable: false,
+        });
+      }
+      if (callbackRateLimit) {
+        const slot = consumeWebhookCallbackSlotInTransaction(
+          store.db,
+          callbackRateLimit.targetSession,
+          callbackRateLimit
+        );
+        if (!slot.allowed) {
+          throw new HailError(
+            `webhook callback wake rate limit reached; retry after ${Math.max(1, Math.ceil(slot.retryAfterMs / 1000))}s.`,
+            { code: "wake_rate_limited", retryable: false, details: { retry_after_ms: slot.retryAfterMs } }
+          );
+        }
+      }
+    }
     if (consumeOverride && !consumeBroadcastSuppression(
       store.db, consumeOverride.broadcast_id, sender.session_id, consumeOverride.sender_session
     )) {
@@ -971,7 +1003,17 @@ export async function watchInbox(
 
 export function getTail(store, { limit = 20, room, callerSession = null } = {}) {
   if (callerSession) assertCanRead(callerSession, "tail");
-  return tailMessages(store.db, { limit, room });
+  const rows = tailMessages(store.db, { limit, room });
+  if (callerSession && rows.length > 0) {
+    const taint = normalizeLabels(
+      rows.flatMap((message) => [
+        ...(message.sensitivity_labels || []),
+        ...getEffectiveRoomLabels(store.db, message.room),
+      ])
+    );
+    if (taint.length > 0) addSessionTaintLabels(store.db, callerSession.session_id, taint);
+  }
+  return rows;
 }
 
 export function recordSessionActivity(store, sessionId, opts = {}) {

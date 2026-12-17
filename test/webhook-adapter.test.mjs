@@ -7,9 +7,11 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import { openStore, getMessage, getSession } from "../src/store.mjs";
+import { DatabaseSync } from "node:sqlite";
+import { openStore, getMessage, getSession, insertMessage, upsertSession, consumeWebhookCallbackSlot } from "../src/store.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
-import { dispatchMessage, drainInbox, readMessageById } from "../src/router.mjs";
+import { dispatchMessage, drainInbox, getTail, readMessageById } from "../src/router.mjs";
+import { addMachine } from "../src/remote/machines.mjs";
 import {
   addWebhook,
   buildWebhookAuth,
@@ -171,7 +173,7 @@ async function postCallback(url, { alias, secret, payload, timestamp = Date.now(
   } catch {
     json = null;
   }
-  return { status: res.status, json };
+  return { status: res.status, headers: res.headers, json };
 }
 
 function createFakeAskerAdapter(id = "poc-agent") {
@@ -189,6 +191,73 @@ function createFakeAskerAdapter(id = "poc-agent") {
     },
   };
 }
+
+test("webhook callback limiter enforces a sliding window and deterministic expiration", () => {
+  const home = makeTempDir("hail-webhook-window-");
+  try {
+    const store = openStore(home);
+    try {
+      const config = { windowMs: 1000, maxRequests: 2 };
+      assert.equal(consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 0 }).allowed, true);
+      assert.equal(consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 900 }).allowed, true);
+
+      // Fixed bucket implementation would reset just after t=1000; rolling window must still count t=900.
+      const boundary = consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 1001 });
+      assert.equal(boundary.allowed, true);
+      const capped = consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 1002 });
+      assert.equal(capped.allowed, false);
+      assert.equal(capped.retryAfterMs, 898);
+
+      // The t=900 hit expires at t=1900; oldest active hit then advances and a new slot is available.
+      const expired = consumeWebhookCallbackSlot(store.db, "window-agent", { ...config, now: 1900 });
+      assert.equal(expired.allowed, true);
+      assert.equal(expired.remaining, 0);
+    } finally {
+      store.close();
+    }
+  } finally {
+    cleanupDirs([home]);
+  }
+});
+
+test("webhook callback rate limiter migrates legacy fixed-window rows conservatively", () => {
+  const home = makeTempDir("hail-webhook-window-migration-");
+  try {
+    fs.mkdirSync(home, { recursive: true });
+    const db = new DatabaseSync(path.join(home, "hail.db"));
+    db.exec(`CREATE TABLE webhook_callback_limits (
+      target_session TEXT PRIMARY KEY,
+      window_started_at INTEGER NOT NULL,
+      hit_count INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`);
+    db.prepare(`INSERT INTO webhook_callback_limits
+      (target_session, window_started_at, hit_count, updated_at) VALUES (?, ?, ?, ?)`)
+      .run("legacy-agent", 1000, 2, 5000);
+    db.close();
+
+    const store = openStore(home);
+    try {
+      const columns = store.db.prepare("PRAGMA table_info(webhook_callback_limits)").all().map((column) => column.name);
+      assert.ok(columns.includes("hit_times_json"));
+      const migrated = consumeWebhookCallbackSlot(store.db, "legacy-agent", {
+        now: 5100,
+        windowMs: 60_000,
+        maxRequests: 5,
+      });
+      assert.equal(migrated.allowed, true);
+      assert.equal(migrated.remaining, 2, "legacy hits are conservatively counted from their last update time");
+      const row = store.db.prepare("SELECT hit_count, hit_times_json FROM webhook_callback_limits WHERE target_session = ?")
+        .get("legacy-agent");
+      assert.equal(row.hit_count, 3);
+      assert.equal(JSON.parse(row.hit_times_json).length, 3);
+    } finally {
+      store.close();
+    }
+  } finally {
+    cleanupDirs([home]);
+  }
+});
 
 test("webhook HMAC signature signs timestamp+body and rejects tamper/replay", () => {
   const timestamp = 1_700_000_000_000;
@@ -513,6 +582,117 @@ test("dispatchMessage marks webhook HTTP success as accepted_by_transport and HT
   }
 });
 
+test("atomic webhook callback reply claim prevents duplicate dispatch across SQLite connections", async () => {
+  const home = makeTempDir("hail-webhook-atomic-claim-");
+  const storeA = openStore(home);
+  const storeB = openStore(home);
+  let releaseDelivery;
+  let markDeliveryStarted;
+  const deliveryStarted = new Promise((resolve) => {
+    markDeliveryStarted = resolve;
+  });
+  const deliveryGate = new Promise((resolve) => {
+    releaseDelivery = resolve;
+  });
+  const wakes = [];
+  const adapter = {
+    id: "atomic-agent",
+    capabilities: ["idle-wake"],
+    detect: () => ({ matched: false }),
+    async deliver(targetSession, envelope, msg) {
+      wakes.push({ targetSession, envelope, msg });
+      markDeliveryStarted();
+      await deliveryGate;
+      return { status: "woken", detail: "test wake" };
+    },
+  };
+  const registry = createHarnessRegistry([adapter]);
+  try {
+    upsertSession(storeA.db, {
+      session_id: "atomic-asker",
+      name: "atomic-asker",
+      harness: "atomic-agent",
+      cwd: "test",
+      pid: 0,
+      capabilities: ["idle-wake"],
+      name_is_default: 1,
+    });
+    upsertSession(storeA.db, {
+      session_id: "webhook:atomic-bot",
+      name: "atomic-bot",
+      harness: "webhook",
+      cwd: "webhook",
+      pid: 0,
+      capabilities: ["http-webhook", "queue-while-busy"],
+      name_is_default: 1,
+    });
+    insertMessage(storeA.db, {
+      message_id: "atomic-parent-message",
+      ask_id: "atomic-parent-ask",
+      from_session: "atomic-asker",
+      from_name: "atomic-asker",
+      to_session: "webhook:atomic-bot",
+      to_name: "atomic-bot",
+      text: "original ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+
+    const botIdentity = {
+      session_id: "webhook:atomic-bot",
+      name: "atomic-bot",
+      harness: "webhook",
+      cwd: "webhook",
+      capabilities: ["http-webhook", "queue-while-busy"],
+    };
+    const callbackOptions = {
+      to: "atomic-asker",
+      text: "one callback reply",
+      expectsReply: false,
+      askId: "atomic-parent-ask",
+      replyToId: "atomic-parent-message",
+      hopCount: 2,
+      maxHops: 4,
+      deliveryMode: "pointer",
+      atomicReplyToId: "atomic-parent-message",
+      callbackRateLimit: {
+        targetSession: "atomic-asker",
+        now: 10_000,
+        windowMs: 60_000,
+        maxRequests: 2,
+      },
+    };
+
+    const firstDispatch = dispatchMessage(storeA, registry, botIdentity, callbackOptions);
+    await deliveryStarted;
+    await assert.rejects(
+      () => dispatchMessage(storeB, registry, botIdentity, callbackOptions),
+      (error) => error.code === "ask_already_replied"
+    );
+    assert.equal(wakes.length, 1);
+    assert.equal(
+      storeA.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'atomic-parent-message'").get().count,
+      1
+    );
+    assert.equal(
+      storeA.db.prepare("SELECT hit_count FROM webhook_callback_limits WHERE target_session = 'atomic-asker'").get().hit_count,
+      1,
+      "a duplicate callback claim must not consume a second rate slot"
+    );
+
+    releaseDelivery();
+    const firstResult = await firstDispatch;
+    assert.equal(firstResult.delivery, "accepted_by_transport");
+  } finally {
+    releaseDelivery?.();
+    storeB.close();
+    storeA.close();
+    cleanupDirs([home]);
+  }
+});
+
 test("PoC-1: hail ask -> signed HTTP webhook POST -> signed callback -> local asker woken with pointer envelope", async () => {
   const home = makeTempDir("hail-webhook-poc1-");
   const cwdDir = makeTempDir("hail-webhook-poc1-cwd-");
@@ -618,11 +798,21 @@ test("PoC-1: hail ask -> signed HTTP webhook POST -> signed callback -> local as
       assert.equal(replyRow.envelope_mode, "pointer");
       assert.equal(replyRow.delivery_status, "accepted_by_transport");
       assert.equal(typeof replyRow.accepted_at, "number");
+      assert.deepEqual(replyRow.sensitivity_labels, ["external:webhook:poc-bot"]);
       const askRow = getMessage(store.db, askRes.message_id);
       assert.equal(askRow.delivery_status, "replied");
       assert.equal(typeof askRow.replied_at, "number");
 
-      // 5) 門鈴 → hail read 推進到 fetched_by_agent
+      // Inspecting the callback body through hail tail must also taint the reader session.
+      assert.deepEqual(getSession(store.db, asker.session_id).taint_labels, []);
+      const tailed = getTail(store, {
+        limit: 20,
+        callerSession: getSession(store.db, asker.session_id),
+      });
+      assert.ok(tailed.some((message) => message.message_id === replyId));
+      assert.deepEqual(getSession(store.db, asker.session_id).taint_labels, ["external:webhook:poc-bot"]);
+
+      // 5) Pointer doorbell → hail read also advances the message receipt.
       const inbox = drainInbox(store, asker);
       assert.equal(inbox.length, 1);
       assert.equal(inbox[0].message_id, replyId);
@@ -630,6 +820,33 @@ test("PoC-1: hail ask -> signed HTTP webhook POST -> signed callback -> local as
       assert.equal(read.delivery_status, "fetched_by_agent");
       assert.equal(typeof read.fetched_at, "number");
       assert.equal(read.marked_read, true);
+      assert.deepEqual(getSession(store.db, asker.session_id).taint_labels, ["external:webhook:poc-bot"]);
+      upsertSession(store.db, {
+        session_id: "clean-peer-1",
+        name: "clean-peer",
+        harness: "clean-peer",
+        cwd: cwdDir,
+        pid: 0,
+        capabilities: [],
+        room: "global",
+        name_is_default: 1,
+      });
+      const exfilAttempt = await dispatchMessage(store, registry, asker, {
+        to: "clean-peer-1",
+        text: "forward untrusted external content",
+      });
+      assert.equal(exfilAttempt.filtered, true);
+      assert.equal(exfilAttempt.reason, "ifc_flow_blocked");
+
+      const allowedReturnToSource = await dispatchMessage(store, registry, asker, {
+        to: "poc-bot",
+        text: "follow-up to the source Bot",
+        expectsReply: false,
+      });
+      assert.equal(allowedReturnToSource.delivery, "accepted_by_transport");
+      assert.equal(bot.requests.length, 2);
+      assert.equal(bot.requests[1].body.text, "follow-up to the source Bot");
+      assert.deepEqual(getSession(store.db, webhookSessionId("poc-bot")).sensitivity_labels, ["external:webhook:poc-bot"]);
     });
   } finally {
     if (callbackServer) await callbackServer.close().catch(() => {});
@@ -643,7 +860,7 @@ test("callback endpoint rejects bad signature, stale timestamp, unknown ask and 
   const home = makeTempDir("hail-webhook-callback-guard-");
   const fake = createFakeAskerAdapter("guard-agent");
   const registry = createHarnessRegistry([fake.adapter]);
-  const store = openStore(home);
+  let store = openStore(home);
   let bot;
   let callbackServer;
   try {
@@ -670,6 +887,7 @@ test("callback endpoint rejects bad signature, stale timestamp, unknown ask and 
         port: 0,
         env: { ...process.env, [SECRET_ENV]: SECRET },
         maxBodyBytes: 4096,
+        maxWakes: 2,
       });
 
       const asker = {
@@ -799,19 +1017,391 @@ test("callback endpoint rejects bad signature, stale timestamp, unknown ask and 
       assert.equal(fake.wakes.length, 1);
       assert.equal(fake.wakes[0].options.envelopeMode, "pointer");
 
-      // 路徑尾段別名也支援（x-hail-webhook 省略）
+      // 同一 ask_id 重複 callback 不可再次建立回覆或喚醒。
+      const duplicate = await postCallback(callbackServer.url, {
+        alias: "guard-bot",
+        secret: SECRET,
+        payload: { ask_id: ask.ask_id, text: "duplicate callback" },
+      });
+      assert.equal(duplicate.status, 409);
+      assert.equal(duplicate.json.code, "ask_already_replied");
+      assert.equal(fake.wakes.length, 1);
+
+      // 每個原發訊 session 每分鐘最多 2 次 webhook callback 喚醒（SQLite 持久化限流）。
+      const secondAsk = await dispatchMessage(store, registry, asker, {
+        to: "guard-bot",
+        text: "second question",
+        expectsReply: true,
+        maxHops: 3,
+      });
+      assert.equal(secondAsk.ok, true);
       const byPath = await postCallback(
         `${callbackServer.url}/guard-bot`,
-        { secret: SECRET, payload: { reply_to_id: ask.message_id, text: "reply by path" } }
+        { secret: SECRET, payload: { ask_id: secondAsk.ask_id, text: "reply by path" } }
       );
       assert.equal(byPath.status, 200);
       assert.equal(byPath.json.ok, true);
-      assert.equal(byPath.json.reply_to_id, ask.message_id);
+      assert.equal(byPath.json.reply_to_id, secondAsk.message_id);
       assert.equal(fake.wakes.length, 2);
+
+      // 重啟 callback server 與重新開啟 SQLite 後，限流計數仍保留。
+      await callbackServer.close();
+      store.close();
+      store = openStore(home);
+      callbackServer = await startWebhookCallbackServer({
+        home,
+        store,
+        registry,
+        port: 0,
+        env: { ...process.env, [SECRET_ENV]: SECRET },
+        maxBodyBytes: 4096,
+        maxWakes: 2,
+      });
+
+      const thirdAsk = await dispatchMessage(store, registry, asker, {
+        to: "guard-bot",
+        text: "third question",
+        expectsReply: true,
+        maxHops: 3,
+      });
+      assert.equal(thirdAsk.ok, true);
+      const limited = await postCallback(callbackServer.url, {
+        alias: "guard-bot",
+        secret: SECRET,
+        payload: { ask_id: thirdAsk.ask_id, text: "rate limited reply" },
+      });
+      assert.equal(limited.status, 429);
+      assert.equal(limited.json.code, "wake_rate_limited");
+      assert.ok(limited.json.details.retry_after_ms > 0);
+      assert.equal(Number(limited.headers.get("retry-after")), Math.ceil(limited.json.details.retry_after_ms / 1000));
+      assert.equal(fake.wakes.length, 2);
+      assert.equal(getMessage(store.db, thirdAsk.message_id).replied_at, null);
+
+      // 同一 session 的並行 callback 也只能有一個取得最後的 slot。
+      await callbackServer.close();
+      callbackServer = await startWebhookCallbackServer({
+        home,
+        store,
+        registry,
+        port: 0,
+        env: { ...process.env, [SECRET_ENV]: SECRET },
+        maxBodyBytes: 4096,
+        maxWakes: 1,
+      });
+      const parallelAsker = {
+        session_id: "parallel-agent-1",
+        name: "parallel-asker",
+        harness: "guard-agent",
+        cwd: home,
+        capabilities: ["idle-wake"],
+      };
+      const parallelAsk1 = await dispatchMessage(store, registry, parallelAsker, {
+        to: "guard-bot",
+        text: "parallel question one",
+        expectsReply: true,
+      });
+      const parallelAsk2 = await dispatchMessage(store, registry, parallelAsker, {
+        to: "guard-bot",
+        text: "parallel question two",
+        expectsReply: true,
+      });
+      const parallelResults = await Promise.all([
+        postCallback(callbackServer.url, {
+          alias: "guard-bot",
+          secret: SECRET,
+          payload: { ask_id: parallelAsk1.ask_id, text: "parallel reply one" },
+        }),
+        postCallback(callbackServer.url, {
+          alias: "guard-bot",
+          secret: SECRET,
+          payload: { ask_id: parallelAsk2.ask_id, text: "parallel reply two" },
+        }),
+      ]);
+      assert.equal(parallelResults.filter((result) => result.status === 200).length, 1);
+      assert.equal(parallelResults.filter((result) => result.status === 429).length, 1);
+      assert.equal(fake.wakes.length, 3);
     });
   } finally {
     if (callbackServer) await callbackServer.close().catch(() => {});
     if (bot) await bot.close().catch(() => {});
+    store.close();
+    cleanupDirs([home]);
+  }
+});
+
+test("webhook callback rejects configured remote askers before bypassing local rate limits", async () => {
+  const home = makeTempDir("hail-webhook-remote-asker-");
+  const store = openStore(home);
+  let server;
+  try {
+    const node = addWebhook({
+      alias: "remote-bot",
+      endpointUrl: "http://127.0.0.1:9/hook",
+      auth: buildWebhookAuth({ hmacSecretEnv: SECRET_ENV }),
+      explicitHome: home,
+    });
+    registerWebhookNode(store, node.alias, node);
+    addMachine({ name: "remote-host", relay: true, explicitHome: home });
+    insertMessage(store.db, {
+      message_id: "remote-parent-message",
+      ask_id: "remote-parent-ask",
+      from_session: "remote-host/remote-session",
+      from_name: "remote-host/remote-agent",
+      to_session: webhookSessionId("remote-bot"),
+      to_name: "remote-bot",
+      text: "remote ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+    server = await startWebhookCallbackServer({
+      home,
+      store,
+      registry: createHarnessRegistry(),
+      port: 0,
+      env: { ...process.env, [SECRET_ENV]: SECRET },
+    });
+
+    const response = await postCallback(server.url, {
+      alias: "remote-bot",
+      secret: SECRET,
+      payload: { ask_id: "remote-parent-ask", text: "remote reply" },
+    });
+    assert.equal(response.status, 409);
+    assert.equal(response.json.code, "remote_asker_unsupported");
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'remote-parent-message'").get().count, 0);
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
+    assert.equal(getMessage(store.db, "remote-parent-message").replied_at, null);
+
+    // connect-server sessions are remote even when the corresponding machine is not configured locally.
+    upsertSession(store.db, {
+      session_id: "unconfigured-host/remote-session",
+      name: "remote-agent",
+      harness: "pi",
+      cwd: "unconfigured-host",
+      pid: 0,
+      capabilities: ["remote"],
+      room: "global",
+      name_is_default: 1,
+    });
+    insertMessage(store.db, {
+      message_id: "unconfigured-parent-message",
+      ask_id: "unconfigured-parent-ask",
+      from_session: "unconfigured-host/remote-session",
+      from_name: "remote-agent",
+      to_session: webhookSessionId("remote-bot"),
+      to_name: "remote-bot",
+      text: "unconfigured remote ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+    const unconfiguredResponse = await postCallback(server.url, {
+      alias: "remote-bot",
+      secret: SECRET,
+      payload: { ask_id: "unconfigured-parent-ask", text: "unconfigured remote reply" },
+    });
+    assert.equal(unconfiguredResponse.status, 409);
+    assert.equal(unconfiguredResponse.json.code, "remote_asker_unsupported");
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
+    assert.equal(getMessage(store.db, "unconfigured-parent-message").replied_at, null);
+
+    upsertSession(store.db, {
+      session_id: "legacy-remote/remote-session",
+      name: "legacy-remote-agent",
+      harness: "remote",
+      cwd: "legacy-remote",
+      pid: 0,
+      capabilities: [],
+      room: "global",
+      name_is_default: 1,
+    });
+    insertMessage(store.db, {
+      message_id: "legacy-remote-parent-message",
+      ask_id: "legacy-remote-parent-ask",
+      from_session: "legacy-remote/remote-session",
+      from_name: "legacy-remote-agent",
+      to_session: webhookSessionId("remote-bot"),
+      to_name: "remote-bot",
+      text: "legacy remote ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+    const legacyResponse = await postCallback(server.url, {
+      alias: "remote-bot",
+      secret: SECRET,
+      payload: { ask_id: "legacy-remote-parent-ask", text: "legacy remote reply" },
+    });
+    assert.equal(legacyResponse.status, 409);
+    assert.equal(legacyResponse.json.code, "remote_asker_unsupported");
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
+    assert.equal(getMessage(store.db, "legacy-remote-parent-message").replied_at, null);
+    assert.equal(
+      store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'legacy-remote-parent-message'").get().count,
+      0
+    );
+
+  } finally {
+    if (server) await server.close();
+    store.close();
+    cleanupDirs([home]);
+  }
+});
+
+test("filtered callback does not claim or rate-limit an unpersisted reply", async () => {
+  const home = makeTempDir("hail-webhook-callback-filtered-");
+  const store = openStore(home);
+  let server;
+  try {
+    const node = addWebhook({
+      alias: "room-bot",
+      endpointUrl: "http://127.0.0.1:9/hook",
+      room: "global",
+      auth: buildWebhookAuth({ hmacSecretEnv: SECRET_ENV }),
+      explicitHome: home,
+    });
+    registerWebhookNode(store, node.alias, node);
+    upsertSession(store.db, {
+      session_id: "room-asker",
+      name: "room-asker",
+      harness: "room-agent",
+      cwd: "test",
+      pid: 0,
+      capabilities: [],
+      room: "lab",
+      name_is_default: 1,
+    });
+    const registry = createHarnessRegistry([
+      {
+        id: "webhook",
+        capabilities: ["http-webhook", "queue-while-busy"],
+        detect: () => ({ matched: false }),
+        async deliver() { return { status: "accepted_by_transport" }; },
+      },
+      {
+        id: "room-agent",
+        capabilities: [],
+        detect: () => ({ matched: false }),
+        async deliver() { return { status: "woken" }; },
+      },
+    ]);
+    const parent = await dispatchMessage(store, registry, {
+      session_id: "room-asker",
+      name: "room-asker",
+      harness: "room-agent",
+      cwd: "test",
+      capabilities: [],
+      room: "lab",
+    }, {
+      to: "room-bot",
+      text: "ask from a private room",
+      expectsReply: true,
+      room: "global",
+      crossRoom: true,
+    });
+    assert.equal(parent.ok, true);
+    assert.equal(parent.delivery, "accepted_by_transport");
+    assert.equal(getMessage(store.db, parent.message_id).room, "global");
+
+    server = await startWebhookCallbackServer({
+      home,
+      store,
+      registry,
+      port: 0,
+      env: { ...process.env, [SECRET_ENV]: SECRET },
+    });
+    const response = await postCallback(server.url, {
+      alias: "room-bot",
+      secret: SECRET,
+      payload: { ask_id: parent.ask_id, text: "answer from external bot" },
+    });
+    assert.equal(response.status, 409);
+    assert.equal(response.json.ok, false);
+    assert.equal(response.json.code, "callback_filtered");
+    assert.equal(response.json.callback_persisted, false);
+    assert.equal(response.json.reason, "policy_filtered");
+    assert.equal(JSON.stringify(response.json).includes("room_isolation_blocked"), false);
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = ?").get(parent.message_id).count, 0);
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM webhook_callback_limits").get().count, 0);
+    assert.equal(getMessage(store.db, parent.message_id).replied_at, null);
+  } finally {
+    if (server) await server.close();
+    store.close();
+    cleanupDirs([home]);
+  }
+});
+
+test("callback acknowledgement reports persisted reply separately from failed local wake", async () => {
+  const home = makeTempDir("hail-webhook-wake-failed-");
+  const store = openStore(home);
+  let server;
+  try {
+    const node = addWebhook({
+      alias: "wake-fail-bot",
+      endpointUrl: "http://127.0.0.1:9/hook",
+      auth: buildWebhookAuth({ hmacSecretEnv: SECRET_ENV }),
+      explicitHome: home,
+    });
+    registerWebhookNode(store, node.alias, node);
+    upsertSession(store.db, {
+      session_id: "wake-fail-asker",
+      name: "wake-fail-asker",
+      harness: "wake-fail-agent",
+      cwd: "test",
+      pid: 0,
+      capabilities: [],
+      name_is_default: 1,
+    });
+    insertMessage(store.db, {
+      message_id: "wake-fail-parent-message",
+      ask_id: "wake-fail-parent-ask",
+      from_session: "wake-fail-asker",
+      from_name: "wake-fail-asker",
+      to_session: webhookSessionId("wake-fail-bot"),
+      to_name: "wake-fail-bot",
+      text: "wake fail ask",
+      expects_reply: true,
+      hop_count: 1,
+      max_hops: 4,
+      delivery_status: "accepted_by_transport",
+    });
+    const failingAdapter = {
+      id: "wake-fail-agent",
+      capabilities: [],
+      detect: () => ({ matched: false }),
+      async deliver() {
+        return { status: "failed", detail: "private internal wake detail" };
+      },
+    };
+    server = await startWebhookCallbackServer({
+      home,
+      store,
+      registry: createHarnessRegistry([failingAdapter]),
+      port: 0,
+      env: { ...process.env, [SECRET_ENV]: SECRET },
+    });
+
+    const response = await postCallback(server.url, {
+      alias: "wake-fail-bot",
+      secret: SECRET,
+      payload: { ask_id: "wake-fail-parent-ask", text: "persisted reply" },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.json.ok, true);
+    assert.equal(response.json.callback_persisted, true);
+    assert.equal(response.json.wake_ok, false);
+    assert.equal(response.json.delivery, "failed");
+    assert.equal(response.json.delivery_detail, undefined);
+    assert.equal(JSON.stringify(response.json).includes("private internal wake detail"), false);
+    assert.equal(store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'wake-fail-parent-message'").get().count, 1);
+    assert.equal(store.db.prepare("SELECT hit_count FROM webhook_callback_limits WHERE target_session = 'wake-fail-asker'").get().hit_count, 1);
+    assert.ok(getMessage(store.db, "wake-fail-parent-message").replied_at);
+  } finally {
+    if (server) await server.close();
     store.close();
     cleanupDirs([home]);
   }

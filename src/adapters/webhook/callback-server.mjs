@@ -1,10 +1,11 @@
 import http from "node:http";
 import { HailError } from "../../errors.mjs";
-import { openStore, getMessage, getSession } from "../../store.mjs";
+import { openStore, getMessage, getSession, normalizeLabels } from "../../store.mjs";
 import { dispatchMessage } from "../../router.mjs";
 import { createHarnessRegistry } from "../harness/registry.mjs";
 import { createWorkspaceRegistry } from "../workspace/registry.mjs";
 import { webhookSessionId } from "../harness/webhook.mjs";
+import { getMachine, parseRemoteTarget } from "../../remote/machines.mjs";
 import { getWebhook, resolveWebhookAuth, WEBHOOK_CALLBACK_PATH } from "./config.mjs";
 import {
   DEFAULT_SIGNATURE_TOLERANCE_MS,
@@ -33,12 +34,22 @@ import {
 
 export const MAX_CALLBACK_BODY_BYTES = 256 * 1024;
 export const MAX_CALLBACK_TEXT_LENGTH = 64 * 1024;
+export const DEFAULT_CALLBACK_WAKE_WINDOW_MS = 60 * 1000;
+export const DEFAULT_CALLBACK_MAX_WAKES = 5;
 
-function callbackError(message, code) {
-  return new HailError(message, { code, retryable: false });
+function callbackError(message, code, details) {
+  return new HailError(message, { code, retryable: false, details });
 }
 
-export async function ingestWebhookCallback({ store, registry, alias, payload } = {}) {
+export async function ingestWebhookCallback({
+  store,
+  registry,
+  alias,
+  payload,
+  now = Date.now(),
+  wakeWindowMs = DEFAULT_CALLBACK_WAKE_WINDOW_MS,
+  maxWakes = DEFAULT_CALLBACK_MAX_WAKES,
+} = {}) {
   const name = String(alias || "").trim();
   if (!name) throw callbackError("webhook alias is required.", "invalid_callback");
   const botSessionId = webhookSessionId(name);
@@ -60,6 +71,24 @@ export async function ingestWebhookCallback({ store, registry, alias, payload } 
   if (parent.to_session !== botSessionId && parent.to_name !== name) {
     throw callbackError(`ask_id ${askRef} is not addressed to webhook node ${name}.`, "ask_target_mismatch");
   }
+  const remoteAsker = parseRemoteTarget(parent.from_session);
+  if (remoteAsker) {
+    const askerSession = getSession(store.db, parent.from_session);
+    const isConfiguredRemote = Boolean(getMachine(remoteAsker.machine, store.homeDir));
+    const isRemoteSession = askerSession?.harness === "remote" || askerSession?.capabilities?.includes("remote");
+    if (isConfiguredRemote || isRemoteSession) {
+      throw callbackError(
+        "webhook callbacks for remote askers are not supported; callback replies must target a local Hail session.",
+        "remote_asker_unsupported"
+      );
+    }
+  }
+  if (!parent.expects_reply) {
+    throw callbackError(`ask_id ${askRef} does not accept a reply.`, "ask_not_replyable");
+  }
+  if (parent.replied_at) {
+    throw callbackError(`ask_id ${askRef} has already received a callback reply.`, "ask_already_replied");
+  }
 
   // 外部不可信：hop_count 只能往上加，不能低報；max_hops 沿用原始訊息，不允許外部放寬。
   const derivedHop = (parent.hop_count || 1) + 1;
@@ -68,6 +97,7 @@ export async function ingestWebhookCallback({ store, registry, alias, payload } 
   const maxHops = Number(parent.max_hops) > 0 ? Number(parent.max_hops) : 5;
   const expectsReply = Boolean(payload.expects_reply);
 
+  const externalTaintLabel = `external:webhook:${name}`;
   const botIdentity = {
     session_id: botSessionId,
     name: botSession.name || name,
@@ -78,6 +108,8 @@ export async function ingestWebhookCallback({ store, registry, alias, payload } 
     room: parent.room || "global",
     status: "idle",
     capabilities: ["http-webhook", "queue-while-busy"],
+    sensitivity_labels: normalizeLabels([...(botSession.sensitivity_labels || []), externalTaintLabel]),
+    taint_labels: normalizeLabels([...(botSession.taint_labels || []), externalTaintLabel]),
     id_source: "config:webhooks.json",
   };
 
@@ -90,6 +122,14 @@ export async function ingestWebhookCallback({ store, registry, alias, payload } 
     hopCount,
     maxHops,
     room: parent.room || "global",
+    allowIfcOverride: true,
+    atomicReplyToId: parent.message_id,
+    callbackRateLimit: {
+      targetSession: parent.from_session,
+      now,
+      windowMs: wakeWindowMs,
+      maxRequests: maxWakes,
+    },
     // 不可信外部來源一律走 Pointer Envelope 門鈴（原文先落本地 SQLite，由 Agent 自行 hail read）。
     deliveryMode: "pointer",
   });
@@ -106,6 +146,8 @@ export async function ingestWebhookCallback({ store, registry, alias, payload } 
     max_hops: result.max_hops,
     expects_reply: result.expects_reply,
     loop_guard_capped: Boolean(result.loop_guard_capped),
+    filtered: Boolean(result.filtered),
+    reason: result.reason || null,
   };
 }
 
@@ -143,6 +185,11 @@ const ERROR_STATUS = {
   webhook_callback_requires_hmac_auth: 401,
   webhook_secret_unavailable: 401,
   ask_target_mismatch: 403,
+  ask_not_replyable: 409,
+  ask_already_replied: 409,
+  remote_asker_unsupported: 409,
+  callback_filtered: 409,
+  wake_rate_limited: 429,
 };
 
 function mapErrorStatus(error) {
@@ -162,6 +209,8 @@ export function createWebhookCallbackHandler({
   now = () => Date.now(),
   toleranceMs = DEFAULT_SIGNATURE_TOLERANCE_MS,
   maxBodyBytes = MAX_CALLBACK_BODY_BYTES,
+  maxWakes = DEFAULT_CALLBACK_MAX_WAKES,
+  wakeWindowMs = DEFAULT_CALLBACK_WAKE_WINDOW_MS,
   callbackPath = WEBHOOK_CALLBACK_PATH,
 } = {}) {
   if (!store?.db) throw new Error("createWebhookCallbackHandler requires a store.");
@@ -218,12 +267,13 @@ export function createWebhookCallbackHandler({
         });
       }
 
+      const currentNow = now();
       const verdict = verifyWebhookSignature({
         secret: auth.secret,
         timestamp: req.headers[WEBHOOK_TIMESTAMP_HEADER],
         body: rawBody,
         signature: req.headers[WEBHOOK_SIGNATURE_HEADER],
-        now: now(),
+        now: currentNow,
         toleranceMs,
       });
       if (!verdict.ok) {
@@ -237,12 +287,45 @@ export function createWebhookCallbackHandler({
         return send(400, { ok: false, code: "invalid_json", error: "callback body is not valid JSON" });
       }
 
-      const result = await ingestWebhookCallback({ store, registry, alias, payload });
-      return send(200, { ok: true, ...result });
+      const result = await ingestWebhookCallback({
+        store,
+        registry,
+        alias,
+        payload,
+        now: currentNow,
+        wakeWindowMs,
+        maxWakes,
+      });
+      if (result.filtered || !result.message_id) {
+        return send(409, {
+          ok: false,
+          code: "callback_filtered",
+          callback_persisted: false,
+          reason: "policy_filtered",
+          error: "callback reply was filtered by local policy and was not persisted",
+        });
+      }
+      const { delivery_detail: _internalDeliveryDetail, ...publicResult } = result;
+      return send(200, {
+        ...publicResult,
+        // HTTP 200 + ok=true means the authenticated callback was persisted; wake_ok reports
+        // the separate downstream local Harness delivery result.
+        ok: true,
+        callback_persisted: true,
+        wake_ok: result.ok !== false,
+      });
     } catch (error) {
       const code = error?.code || "callback_failed";
       const message = redactWebhookText(error?.message || "callback failed", []).slice(0, 240);
-      return send(mapErrorStatus(error), { ok: false, code, error: message });
+      if (code === "wake_rate_limited" && Number(error?.details?.retry_after_ms) > 0) {
+        res.setHeader("retry-after", String(Math.max(1, Math.ceil(error.details.retry_after_ms / 1000))));
+      }
+      return send(mapErrorStatus(error), {
+        ok: false,
+        code,
+        error: message,
+        ...(error?.details ? { details: error.details } : {}),
+      });
     }
   };
 }
@@ -261,6 +344,8 @@ export async function startWebhookCallbackServer({
   now,
   toleranceMs,
   maxBodyBytes,
+  maxWakes = DEFAULT_CALLBACK_MAX_WAKES,
+  wakeWindowMs = DEFAULT_CALLBACK_WAKE_WINDOW_MS,
   store: injectedStore,
 } = {}) {
   const store = injectedStore || openStore(home);
@@ -278,6 +363,8 @@ export async function startWebhookCallbackServer({
     now,
     toleranceMs,
     maxBodyBytes,
+    maxWakes,
+    wakeWindowMs,
     callbackPath,
   });
   const server = http.createServer((req, res) => {
