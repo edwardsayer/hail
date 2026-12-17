@@ -28,12 +28,12 @@ history:
   - "2026-12-17: R10 PASS-with-risk；Stage diff/review trace 與重複 assertion 於 R11 收斂"
   - "2026-12-17: R11 Stage reviewer rows／diff evidence 與 test duplicate cleanup 完成（test commit f6c3a7f）；reviewer 提醒 summary stale，納入 R12 修正"
   - "2026-12-18: R12/R13 summary review PASS-with-risk；R14 對齊歷史產品 revision 與 diff evidence path"
-wait_on: reviewer
-wait_kind: report_pass
+wait_on: user
+wait_kind: approved_rev
 wait_scope: stage
-wait_gate_id: cloudbots.webhook-adapter-review
-wait_release_condition: reviewer: reviewer PASS for R14 Stage trace correction
-wait_summary: R14 reconciles the reviewer report with the current Stage text, corrects the R12 summary/evidence and the R13 narrative; reviewer PASS is required before requesting a new master slot
+wait_gate_id: risk
+wait_release_condition: user: 明確接受 R14 PASS-with-risk 報告所列殘餘並提供 risk approval evidence
+wait_summary: R14 reviewer verdict is PASS-with-risk; accept the documented nonce-cache, real-Bot, Supervisor, and same-room residual limitations to release the reviewer gate, or specify additional mitigations to authorize
 wait_artifact: tests/cloudbots/cloudbots.webhook-adapter-R14/review.md
 wait_since: 2026-12-18
 ---
@@ -288,18 +288,22 @@ wait_since: 2026-12-18
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
 
-### R14（2026-12-18）：更正 R12/R13 trace 並整理最終複審前狀態（待複審）
-- 授權依據：2026-12-17 使用者核准 `cloudbots.webhook-adapter` 至 local_integration；依 R12/R13 reviewer reports 的 Stage accuracy findings 更正文案與 path refs。
-- 做了什麼：R12 `做了什麼` 改列 R7／R8／R9 產品 revisions `1788837`／`5d68e55`／`bec7b1a` 與 R12 checkpoint `497dcf9`；新增歷史 diff evidence `e8e7a78..497dcf9`（Stage＋R11 report 兩檔）；R13 summary／R12 diff-path 敘述依實際路徑修正；R10 report path 與 R9/R10 review rows 核對齊全。
-- 回合結果：docs
-- 解除條件：reviewer: reviewer PASS for R14 Stage trace correction
+### R14（2026-12-18）：更正 R12/R13 trace 並等待 PASS-with-risk 核准
+- 授權依據：2026-12-17 使用者核准 `cloudbots.webhook-adapter` 至 local_integration；依 R12/R13 reviewer reports 更正文案與 path refs，依 `track-handoff` PASS-with-risk 規則等待使用者風險接受。
+- 做了什麼：R12 `做了什麼` 列全產品 revisions `1788837`／`5d68e55`／`bec7b1a`、master sync `32e73c1`／merge `838ed60` 與 checkpoint `497dcf9`；R12 增加 `e8e7a78..497dcf9` 的 Stage＋R11 report 兩檔 diff evidence；R13 reviewer report 與實際 Stage 對照結果併陳，避免覆寫 reviewer 原判詞。
+- 回合結果：blocked
+- 審查：PASS-with-risk｜report: tests/cloudbots/cloudbots.webhook-adapter-R14/review.md
+- 解除條件：user: 明確接受 R14 PASS-with-risk 報告所列殘餘並提供 risk approval evidence
 - 回合出口：external_blocker
-- 證據：document: dev/planning/STAGE-cloudbots.webhook-adapter.md#R12-R14 (corrected product history and evidence references)
-- 證據：blocker: master slot remains withdrawn; after R14 reviewer PASS, request a new exclusive slot from hail-main before writing master
-- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R12/review.md（R12 summary review）
-- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R13/review.md（R13 summary trace review）
-- Spec：無影響（planning trace correction only）
-- 續接：R14 修正後 Stage summary 與 evidence refs 已保存於 worktree，待 exact checkpoint review；未核配 master slot 前不寫 master。
-- 下一步：R14 reviewer PASS 後向 hail-main 申請新 master slot，再同步最新 master 並整合
+- 證據：document: dev/planning/STAGE-cloudbots.webhook-adapter.md#R12-R14 (product revision, checkpoint and reviewer-trace corrections)
+- 證據：blocker: R14 reviewer verdict is PASS-with-risk; no risk approval evidence exists, so track-system does not release the reviewer report_pass wait
+- 證據：finding: tests/cloudbots/cloudbots.webhook-adapter-R14/review.md 的 P2-1／P2-2 敘述與同報告 Correct 表及 `git show 520aacd:dev/planning/STAGE-cloudbots.webhook-adapter.md` 矛盾；實際 §1／R12 body 已列 `1788837`／`5d68e55`／`bec7b1a`，R12 diff row `e8e7a78..497dcf9` 亦含 Stage＋R11 report。此為 report 內部矛盾，非未修 Stage finding。
+- 證據：report: tests/cloudbots/cloudbots.webhook-adapter-R14/review.md（reviewed rev `520aacd`；PASS-with-risk residuals）
+- 證據：command: track_status --check --track cloudbots --stage cloudbots.webhook-adapter → PASS with non-blocking gate-format／stage-too-long warnings
+- 待決摘要：[Webhook R14 PASS-with-risk 風險接受] R14 reviewer 對 Stage checkpoint 判 PASS-with-risk；track-handoff 要求 risk approval 才能釋放 reviewer gate。記錄的殘餘為：① 無 HMAC nonce cache（同 ask duplicate 由 atomic claim／rate cap 擋下）；② 真實外部 Bot 未實機驗證（本 stage DoD 是 mock Bot PoC）；③ `hail webhook serve` 無常駐 Supervisor（Gateway 由宿主管理）；④ webhook callback 限同房，不繼承 `--cross-room`。選項：A 核准以目前 Stage DoD 與文件化限制結案，之後重新申請 master slot；B 不核准，指定要在此 stage 追加的 mitigation（需重新評估範圍與驗收）。建議：A，前三項屬本 stage PoC／選配 Gateway 邊界，重播與喚醒另受 atomic ask claim／sliding rate cap 保護，跨房限制已明文記錄。
+- 檢視目標：dev/tests/cloudbots/cloudbots.webhook-adapter-R14/review.md
+- Spec：無影響（R14 僅修正 Stage/R12-R13 trace）
+- 續接：R14 reviewer 未發現產品碼或測試缺陷；其 Stage P2-1／P2-2 與受審 repo 事實矛盾，已如實並陳。Track-handoff 仍要求對 PASS-with-risk 殘餘明確 risk approval；未取得之前不釋放 report_pass、不寫 master、不宣告 done。
+- 下一步：取得 user risk decision 後，若核准則記 `核准證據：risk` 並重新申請 master slot；若不核准則依指示評估額外 mitigation
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
