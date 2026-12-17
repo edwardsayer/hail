@@ -1244,10 +1244,6 @@ test("webhook callback rejects configured remote askers before bypassing local r
       store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'legacy-remote-parent-message'").get().count,
       0
     );
-    assert.equal(
-      store.db.prepare("SELECT COUNT(*) AS count FROM messages WHERE reply_to_id = 'legacy-remote-parent-message'").get().count,
-      0
-    );
 
   } finally {
     if (server) await server.close();
