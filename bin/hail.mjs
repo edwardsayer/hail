@@ -1,10 +1,20 @@
 #!/usr/bin/env node
-import os from "node:os";
 import path from "node:path";
+import fs from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { openStore } from "../src/store.mjs";
+import {
+  evaluateSessionLiveness,
+  getSession,
+  isPidAlive,
+  openReadOnlyStore,
+  openStore,
+  resolveHomeDir,
+} from "../src/store.mjs";
+import { HailError, formatJsonError } from "../src/errors.mjs";
+import { runDoctor } from "../src/doctor.mjs";
 import { resolveIdentity } from "../src/identity.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
+import { removeAgyEndpoint, writeAgyEndpoint } from "../src/adapters/harness/agy.mjs";
 import { createWorkspaceRegistry } from "../src/adapters/workspace/registry.mjs";
 import { addMachine, listMachines, removeMachine } from "../src/remote/machines.mjs";
 import { runConnectServer, startRemoteRelay } from "../src/remote/connect.mjs";
@@ -13,13 +23,25 @@ import {
   drainInbox,
   formatEnvelope,
   getTail,
+  inspectReceipt,
+  readMessageById,
   registerAgent,
+  resetAgent,
   setAgentStatus,
   unregisterAgent,
   watchInbox,
   whoAgents,
 } from "../src/router.mjs";
 import { SKILL_TEXT } from "../src/skill.mjs";
+import {
+  runHook,
+  shouldSkipInteractiveRegistration,
+  toAgyContextHookOutput,
+  toAgyStopHookOutput,
+  toStopHookOutput,
+  toContextHookOutput,
+} from "../src/hooks.mjs";
+import { resolveRewakeDir, shouldSkipClaudeRewake, supersedeWaiter, waitForRewake } from "../src/rewake.mjs";
 
 const HELP_TEXT = `hail - Decentralized user-level CLI walkie-talkie
 
@@ -27,17 +49,27 @@ Usage:
   hail <command> [options]
 
 Commands:
-  register                 Register or update current session presence
-  unregister               Mark current session offline
+  reg, register            Register or update current session presence (--reset-name: rebuild the default alias)
+  unreg, unregister        Mark current session offline
   who                      List active sessions (--all to include offline)
+  whoami                   Show resolved local identity and read-only registration status
   send <target> <text>     Send a non-blocking notification (expects_reply=false)
   ask <target> <text>      Send a question expecting a reply (creates askId)
   reply <text>             Reply to a message (--ask <askId> or --to <target>)
+                           Use --file <path|-> for an exact UTF-8 body
+  send --all-prefix <prefix> <text>  Broadcast to live sessions whose names start with prefix
+  read <id>                Fetch a specific message by message_id or unique prefix (--peek to inspect unread)
+  msg <id>                 Inspect message or broadcast delivery receipt (strictly read-only)
   drain                    Read unread messages (--mark-read to acknowledge)
   watch                    Wait for inbound messages (--once to exit on first batch)
   tail                     Inspect recent room messages
-  adapters                 List or install harness adapters (adapters list | install <id>)
-  workspaces               List workspace / host adapters
+  doctor                   Diagnose SQLite health, hook/bridge drift, and live session reachability
+  hook <Event>             Run harness hook bridge (SessionStart|PostToolUse|Stop|SessionEnd)
+  rewake                   Wait in background (asyncRewake Stop hook) and exit 2 on inbound message
+  install <id>             Install harness or workspace integration (--dry-run to preview)
+  uninstall <id>           Uninstall harness or workspace integration (--dry-run to preview)
+  adapters                 List, install, or uninstall harness adapters (list | install <id> | uninstall <id>)
+  workspaces               List, install, or uninstall workspace adapters (list | install <id> | uninstall <id>)
   machine                  Manage remote machines (add | ls | rm)
   connect                  Start stdio NDJSON relay server or connect to peer
 
@@ -47,7 +79,17 @@ Global Options:
   --name <alias>           Override session display name
   --harness <id>           Override detected harness
   --pid <pid>              Override recorded OS PID (for bridge/hook wrappers)
+  --id-source <tag>        Provenance of --session (bridge passthrough, e.g. env:PI_SESSION_ID)
+  --pid-source <tag>       Provenance of --pid (e.g. flag:--pid)
   --room <room>            Room/scope name (default: global)
+  --file <path|->          Read exact message body from a UTF-8 file or stdin (-)
+  --delivery <mode>        Envelope delivery mode: auto | inline | pointer (default: auto)
+  --peek                   With read: inspect message without marking fetched/read
+  --all-prefix <prefix>    Broadcast to live sessions with a matching name prefix
+  --allow-broadcast-reply <id>  Allow one unicast reply to the sender of a broadcast
+  --reset-name             With reg: hand the alias back to the default (tab name / <folder>-<pid>)
+  --force                  With reg: remove existing registration, then register fresh (last resort)
+  --dry-run                Preview install/uninstall changes without writing files
   --json                   Output JSON
   --skill                  Print agent SKILL manual and exit
   -h, --help               Show help
@@ -61,6 +103,27 @@ function output(data, asJson, formatter) {
   }
 }
 
+function formatInstallResult(r, action) {
+  const prefix = r.dryRun ? "[dry-run] " : "";
+  const flag = action === "uninstall" ? `uninstalled=${r.uninstalled}` : `installed=${r.installed}`;
+  const hooksList = action === "uninstall" ? r.hooks_removed : r.hooks_added;
+  const hooksLabel = action === "uninstall" ? "hooks_removed" : "hooks";
+  const hooks = hooksList?.length ? `; ${hooksLabel}: ${hooksList.join(", ")}` : "";
+  return `${prefix}${r.id}: ${flag} (${r.path || r.detail}${hooks})`;
+}
+
+async function runInstallAction(action, targetId, { registry, workspaceRegistry, targetDir, dryRun }) {
+  if (!targetId) throw new Error(`Specify adapter or workspace id: hail ${action} <id>`);
+  const opts = { targetDir, dryRun };
+  if (registry.get(targetId)) {
+    return registry[action](targetId, opts);
+  }
+  if (workspaceRegistry.get(targetId)) {
+    return workspaceRegistry[action](targetId, opts);
+  }
+  throw new Error(`Unknown adapter or workspace: ${targetId}`);
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -71,20 +134,30 @@ async function main() {
       name: { type: "string" },
       harness: { type: "string" },
       pid: { type: "string" },
+      "id-source": { type: "string" },
+      "pid-source": { type: "string" },
+      "reset-name": { type: "boolean", default: false },
       room: { type: "string", default: "global" },
       status: { type: "string", default: "idle" },
       detail: { type: "string", default: "" },
       to: { type: "string" },
+      file: { type: "string" },
+      "all-prefix": { type: "string" },
+      "allow-broadcast-reply": { type: "string" },
+      delivery: { type: "string", default: "auto" },
+      peek: { type: "boolean", default: false },
       ask: { type: "string" },
       "max-hops": { type: "string", default: "5" },
       "if-idle": { type: "boolean", default: false },
       "mark-read": { type: "boolean", default: false },
       "interactive-only": { type: "boolean", default: false },
+      force: { type: "boolean", default: false },
       all: { type: "boolean", default: false },
       once: { type: "boolean", default: false },
       timeout: { type: "string", default: "0" },
       limit: { type: "string", default: "20" },
       "target-dir": { type: "string" },
+      "dry-run": { type: "boolean", default: false },
       ssh: { type: "string" },
       via: { type: "string" },
       subscribe: { type: "string" },
@@ -101,7 +174,26 @@ async function main() {
     return;
   }
 
-  const cmd = positionals[0];
+  const cmdAliases = { reg: "register", unreg: "unregister" };
+  const cmd = cmdAliases[positionals[0]] || positionals[0];
+  if (values.file !== undefined && !["send", "ask", "reply"].includes(cmd)) {
+    throw new HailError("--file is only supported by send, ask, and reply.", { code: "invalid_args" });
+  }
+  if (values["all-prefix"] && cmd !== "send") {
+    throw new HailError("--all-prefix is only supported by send.", { code: "invalid_args" });
+  }
+  if (values["allow-broadcast-reply"] && cmd !== "reply") {
+    throw new HailError("--allow-broadcast-reply is only supported by reply.", { code: "invalid_args" });
+  }
+  if (values.peek && cmd !== "read") {
+    throw new HailError("--peek is only supported by read.", { code: "invalid_args" });
+  }
+  if (values.peek && values["mark-read"]) {
+    throw new HailError("--peek cannot be combined with --mark-read.", { code: "invalid_args" });
+  }
+  if (values.delivery !== "auto" && !["send", "ask", "reply"].includes(cmd)) {
+    throw new HailError("--delivery is only supported by send, ask, and reply.", { code: "invalid_args" });
+  }
   if (values.help || !cmd) {
     process.stdout.write(HELP_TEXT);
     return;
@@ -111,21 +203,38 @@ async function main() {
   const registry = createHarnessRegistry();
   registry._workspaceRegistry = workspaceRegistry;
 
-  const identity = resolveIdentity({
-    explicitSession: values.session,
-    explicitName: values.name,
-    explicitHarness: values.harness,
-    explicitPid: values.pid,
-    registry,
-    workspaceRegistry,
-  });
+  if (cmd === "install" || cmd === "uninstall") {
+    const targetId = positionals[1];
+    const res = await runInstallAction(cmd, targetId, {
+      registry,
+      workspaceRegistry,
+      targetDir: values["target-dir"],
+      dryRun: values["dry-run"],
+    });
+    output(res, values.json, (r) => formatInstallResult(r, cmd));
+    return;
+  }
 
   if (cmd === "workspaces") {
-    const list = workspaceRegistry.list();
-    output(list, values.json, (rows) =>
-      rows.map((r) => `- ${r.id} (draft_wait=${r.supportsDraftWait})`).join("\n")
-    );
-    return;
+    const sub = positionals[1] || "list";
+    if (sub === "list" || sub === "ls") {
+      const list = workspaceRegistry.list();
+      output(list, values.json, (rows) =>
+        rows.map((r) => `- ${r.id} (draft_wait=${r.supportsDraftWait})`).join("\n")
+      );
+      return;
+    }
+    if (sub === "install" || sub === "uninstall") {
+      const targetId = positionals[2];
+      if (!targetId) throw new Error(`Specify workspace id: hail workspaces ${sub} <id>`);
+      const res = await workspaceRegistry[sub](targetId, {
+        targetDir: values["target-dir"],
+        dryRun: values["dry-run"],
+      });
+      output(res, values.json, (r) => formatInstallResult(r, sub));
+      return;
+    }
+    throw new Error(`Unknown workspaces subcommand: ${sub}`);
   }
 
   if (cmd === "machine") {
@@ -188,14 +297,191 @@ async function main() {
       );
       return;
     }
-    if (sub === "install") {
+    if (sub === "install" || sub === "uninstall") {
       const targetId = positionals[2];
-      if (!targetId) throw new Error("Specify adapter id: hail adapters install <id>");
-      const res = await registry.install(targetId, { targetDir: values["target-dir"] });
-      output(res, values.json, (r) => `${r.id}: installed=${r.installed} (${r.path || r.detail})`);
+      if (!targetId) throw new Error(`Specify adapter id: hail adapters ${sub} <id>`);
+      const res = await registry[sub](targetId, {
+        targetDir: values["target-dir"],
+        dryRun: values["dry-run"],
+      });
+      output(res, values.json, (r) => formatInstallResult(r, sub));
       return;
     }
     throw new Error(`Unknown adapters subcommand: ${sub}`);
+  }
+
+  const hookEvent = cmd === "hook" ? positionals[1] : undefined;
+  const hookHarness = cmd === "hook" || cmd === "rewake" ? values.harness || process.env.HAIL_HARNESS || "" : "";
+  const codexHook = cmd === "hook" && hookHarness === "codex";
+  const agyHook = cmd === "hook" && (hookHarness === "antigravity" || hookHarness === "agy");
+  let hookInput;
+  // Harnesses deliver the hook payload (including session_id / conversationId) on stdin. Read it
+  // for every harness, not just Codex, so Claude Code / Antigravity hooks do not fall back to
+  // a per-process PID identity.
+  if ((cmd === "hook" || cmd === "rewake") && !process.stdin.isTTY) {
+    let input = "";
+    process.stdin.setEncoding("utf8");
+    for await (const chunk of process.stdin) input += chunk;
+    if (input.trim()) {
+      try {
+        hookInput = JSON.parse(input);
+      } catch {
+        // Ignore malformed payloads rather than failing the harness hook.
+      }
+    }
+  }
+  if (agyHook) {
+    const isSubagent =
+      Boolean(hookInput?.rootConversationId) &&
+      Boolean(hookInput?.conversationId) &&
+      hookInput.rootConversationId !== hookInput.conversationId;
+    const skipPreInvocation = hookEvent === "PreInvocation" && Number(hookInput?.invocationNum) > 0;
+    const skipStopLoop = hookEvent === "Stop" && Boolean(hookInput?.continuationActive);
+    if (isSubagent || skipPreInvocation || skipStopLoop) {
+      if (!values.json) process.stdout.write("{}\n");
+      return;
+    }
+  }
+  const hookSession =
+    (typeof hookInput?.session_id === "string" && hookInput.session_id) ||
+    (typeof hookInput?.conversationId === "string" && hookInput.conversationId) ||
+    "";
+  const hookSessionSource =
+    typeof hookInput?.session_id === "string" && hookInput.session_id
+      ? "hook:session_id"
+      : typeof hookInput?.conversationId === "string" && hookInput.conversationId
+        ? "hook:conversationId"
+        : "";
+  if (codexHook && !values.session && !process.env.HAIL_SESSION_ID && !hookSession &&
+      !process.env.CODEX_THREAD_ID && !process.env.CODEX_SESSION_ID) return;
+
+  const hostHintDir = path.join(resolveHomeDir(values.home), "hosts");
+  const identity = resolveIdentity({
+    explicitSession: values.session || hookSession,
+    explicitSessionSource: values.session ? "flag:--session" : hookSessionSource,
+    explicitName: values.name,
+    explicitHarness: values.harness,
+    explicitPid: values.pid,
+    explicitPidSource: values.pid ? values["pid-source"] || "flag:--pid" : values["pid-source"] || "",
+    // bridge 會把真實 host pid 寫在 <home>/hosts/<session>.json（零延遲取代掃程表）
+    hostHintDir,
+    // 只有會寫入/更新 presence 的指令需要 host pid；send/ask/reply 只需身分名稱。
+    resolvePid: ["register", "status", "watch", "whoami"].includes(cmd) || hookEvent === "SessionStart",
+    registry,
+    workspaceRegistry,
+  });
+  // Antigravity hooks run with cwd = ~/.gemini/config; use hookInput.cwd for the real workspace.
+  const hookCwd = agyHook && typeof hookInput?.cwd === "string" && hookInput.cwd ? hookInput.cwd : process.cwd();
+  if (agyHook && hookCwd !== process.cwd()) {
+    identity.cwd = hookCwd;
+  }
+  // bridge 等宿主可透傳 session id 的真實來源（--session 相同值時才採用）
+  if (values["id-source"] && values.session) identity.id_source = values["id-source"];
+
+  if (cmd === "doctor") {
+    const report = runDoctor({
+      explicitHome: values.home,
+      env: process.env,
+      workspaceRegistry,
+    });
+    output(report, values.json, (r) => {
+      const lines = [
+        `hail doctor [${r.status}] cli=${r.cli_version}`,
+        `storage: exists=${r.storage.exists} writable=${r.storage.writable} journal=${r.storage.journal_mode || "-"} integrity=${r.storage.integrity || "-"}`,
+      ];
+      for (const issue of r.storage.issues) lines.push(`  ! ${issue}`);
+      lines.push(
+        `hooks: claude=${r.hooks.claude.status} codex=${r.hooks.codex.status} agy=${r.hooks.antigravity.status} pi=${r.hooks.pi.exists ? (r.hooks.pi.version_drift ? `drift(${r.hooks.pi.bridge_version})` : `ok(${r.hooks.pi.bridge_version})`) : "missing"}`
+      );
+      for (const s of r.sessions) {
+        const issueSuffix = s.issues.length ? ` (${s.issues.join("; ")})` : "";
+        lines.push(`session: ${s.name} (${s.session_id}) [${s.harness}] mode=${s.mode} live=${s.liveness.live}/${s.liveness.reason}${issueSuffix}`);
+      }
+      return lines.join("\n");
+    });
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (cmd === "whoami") {
+    const ro = openReadOnlyStore(values.home);
+    try {
+      const registeredRow = ro.exists && ro.db ? getSession(ro.db, identity.session_id) : null;
+      const liveness = registeredRow ? evaluateSessionLiveness(registeredRow) : { live: false, reason: "unregistered" };
+      const info = {
+        session_id: identity.session_id,
+        name: registeredRow?.name || identity.name,
+        name_base: registeredRow?.name_base || registeredRow?.name || identity.name_base || identity.name,
+        name_is_default: registeredRow ? registeredRow.name_is_default !== 0 : Boolean(identity.name_is_default ?? true),
+        harness: identity.harness,
+        cwd: identity.cwd,
+        pid: identity.pid ?? null,
+        id_source: identity.id_source || "",
+        pid_source: identity.pid_source || "",
+        workspace_type: registeredRow?.workspace_type || identity.workspace_type || "",
+        workspace_target: registeredRow?.workspace_target || identity.workspace_target || "",
+        registered: Boolean(registeredRow),
+        status: registeredRow?.status || "unregistered",
+        alive: liveness.live,
+        live: liveness.live,
+        liveness_source: liveness.source,
+        liveness_reason: liveness.reason,
+        unread_count: registeredRow?.unread_count ?? 0,
+        store_exists: ro.exists,
+      };
+      output(info, values.json, (s) =>
+        `${s.name} (${s.session_id}) [${s.harness}] registered=${s.registered} status=${s.status}` +
+        ` live=${s.live}(${s.liveness_reason}) id_src=${s.id_source || "-"} pid_src=${s.pid_source || "-"}` +
+        `${s.workspace_type ? ` ws=${s.workspace_type}/${s.workspace_target}` : ""}`
+      );
+      return;
+    } finally {
+      ro.close();
+    }
+  }
+
+  if (cmd === "msg") {
+    const targetId = positionals[1];
+    const ro = openReadOnlyStore(values.home);
+    try {
+      if (!ro.exists || !ro.db) {
+        throw new HailError(`Message or broadcast not found: ${targetId || "(missing)"}`, {
+          code: "message_not_found",
+          retryable: false,
+        });
+      }
+      const receipt = inspectReceipt({ db: ro.db, homeDir: ro.homeDir }, targetId);
+      output(receipt, values.json, (r) => {
+        if (r.kind === "broadcast") {
+          return `broadcast ${r.broadcast_id}: total=${r.total} statuses=${JSON.stringify(r.status_counts)}`;
+        }
+        const m = r.receipt;
+        return `msg ${m.message_id} [${m.delivery_status}] (${m.envelope_mode}) ${m.from_name} -> ${m.to_name}` +
+          ` created=${m.created_at} accepted=${m.accepted_at ?? "-"} fetched=${m.fetched_at ?? "-"} replied=${m.replied_at ?? "-"}` +
+          `${m.receipt_detail ? ` detail=${m.receipt_detail}` : ""}`;
+      });
+      return;
+    } finally {
+      ro.close();
+    }
+  }
+
+  if (cmd === "read" && values.peek) {
+    const targetId = positionals[1];
+    const ro = openReadOnlyStore(values.home);
+    try {
+      if (!ro.exists || !ro.db) {
+        throw new HailError(`Message not found: ${targetId || "(missing)"}`, {
+          code: "message_not_found",
+          retryable: false,
+        });
+      }
+      const msg = await readMessageById({ db: ro.db, homeDir: ro.homeDir }, identity, targetId, { peek: true });
+      output(msg, values.json, (m) => formatEnvelope(m, { mode: "inline" }));
+      return;
+    } finally {
+      ro.close();
+    }
   }
 
   const store = openStore(values.home);
@@ -203,30 +489,59 @@ async function main() {
     switch (cmd) {
       case "register": {
         if (values["interactive-only"]) {
-          const tmpNorm = path.resolve(os.tmpdir()).toLowerCase();
-          const cwdNorm = path.resolve(process.cwd()).toLowerCase();
-          if (process.env.HAIL_DISABLE === "1" || cwdNorm.startsWith(tmpNorm)) {
+          if (shouldSkipInteractiveRegistration()) {
             output({ skipped: true, reason: "non-interactive-or-temp" }, values.json, () => "Skipped non-interactive registration.");
             break;
           }
         }
-        const sess = registerAgent(store, identity, {
+        const opts = {
           room: values.room,
           status: values.status,
           detail: values.detail,
+          resetName: values["reset-name"],
+        };
+        const sess = values.force ? resetAgent(store, identity, opts) : registerAgent(store, identity, opts);
+        if (sess.harness === "antigravity") {
+          writeAgyEndpoint(hostHintDir, {
+            sessionId: sess.session_id,
+            pid: sess.pid,
+            idSource: sess.id_source,
+            env: process.env,
+          });
+        }
+        output(sess, values.json, (s) => {
+          const pidTrusted =
+            !s.pid_source || ["flag:", "ancestor:", "host-file:", "env:"].some((p) => s.pid_source.startsWith(p));
+          const state = s.pid > 0 ? (pidTrusted ? (isPidAlive(s.pid) ? "alive" : "not-running") : "ttl-only") : "virtual";
+          const ws = s.workspace_type ? ` ws=${s.workspace_type}/${s.workspace_target}` : "";
+          const adopted = s.adopted_from ? ` adopted=${s.adopted_from}` : "";
+          return `${s.reset ? "Re-registered" : "Registered"} ${s.name} (${s.session_id}) [${s.harness}] status=${s.status}` +
+            ` pid=${s.pid}:${state} id_src=${s.id_source || "-"} pid_src=${s.pid_source || "-"}` +
+            `${ws} unread=${s.unread_count ?? 0}${adopted}`;
         });
-        output(sess, values.json, (s) => `Registered ${s.name} (${s.session_id}) [${s.harness}] status=${s.status}`);
         break;
       }
       case "unregister": {
         const removed = unregisterAgent(store, identity.session_id);
+        supersedeWaiter(resolveRewakeDir(store.homeDir), identity.session_id);
+        if (identity.harness === "antigravity") {
+          removeAgyEndpoint(hostHintDir, identity.session_id);
+        }
         output({ session_id: identity.session_id, unregistered: removed }, values.json, (r) =>
           `Unregistered ${r.session_id}: ${r.unregistered}`
         );
         break;
       }
       case "status": {
-        registerAgent(store, identity, { room: values.room, status: values.status, detail: values.detail });
+        const sess = registerAgent(store, identity, { room: values.room, status: values.status, detail: values.detail });
+        if (sess.harness === "antigravity") {
+          writeAgyEndpoint(hostHintDir, {
+            sessionId: sess.session_id,
+            pid: sess.pid,
+            idSource: sess.id_source,
+            env: process.env,
+          });
+        }
         const updated = setAgentStatus(store, identity.session_id, values.status, values.detail);
         output(updated, values.json, (s) => `${s.name} status=${s.status}`);
         break;
@@ -236,14 +551,28 @@ async function main() {
         output(list, values.json, (rows) =>
           rows.length === 0
             ? "No active sessions."
-            : rows.map((s) => `- ${s.name} (${s.session_id}) [${s.harness}] [${s.status}] ${s.cwd}`).join("\n")
+            : rows
+                .map(
+                  (s) =>
+                    `- ${s.name} (${s.session_id}) [${s.harness}] [${s.status}] ${s.cwd}` +
+                    `${s.id_source ? ` via=${s.id_source}` : ""}${s.pid ? ` pid=${s.pid}` : ""}` +
+                    `${s.workspace_type ? ` ws=${s.workspace_type}/${s.workspace_target}` : ""}`
+                )
+                .join("\n")
         );
         break;
       }
       case "send":
       case "ask": {
-        const to = values.to || positionals[1];
-        const text = values.to ? positionals.slice(1).join(" ") : positionals.slice(2).join(" ");
+        if (cmd === "ask" && values["all-prefix"]) {
+          throw new HailError("ask does not support broadcast targets.", { code: "invalid_args" });
+        }
+        if (values["all-prefix"] && values.to) {
+          throw new HailError("--all-prefix cannot be combined with --to.", { code: "invalid_args" });
+        }
+        const to = values["all-prefix"] ? "@all " + values["all-prefix"] : values.to || positionals[1];
+        const bodyArgs = values["all-prefix"] ? positionals.slice(1) : values.to ? positionals.slice(1) : positionals.slice(2);
+        const text = await readMessageBody(values.file, bodyArgs);
         const res = await dispatchMessage(store, registry, identity, {
           to,
           text,
@@ -251,21 +580,36 @@ async function main() {
           room: values.room,
           maxHops: Number(values["max-hops"]) || 5,
           ifIdle: values["if-idle"],
+          deliveryMode: values.delivery,
+          fromFile: values.file !== undefined,
         });
+        if (res.filtered) {
+          if (values.json) {
+            output({ ...res, code: res.reason || "broadcast_ping_pong_blocked", retryable: false }, true);
+          } else {
+            console.error(`Blocked: ${res.reason || "broadcast_ping_pong_blocked"}`);
+          }
+          process.exitCode = 1;
+          break;
+        }
         output(
           res,
           values.json,
-          (r) => `${r.ok ? "Sent" : "Failed"} to ${r.to} (${r.delivery}) id=${r.message_id}${r.ask_id ? ` ask=${r.ask_id}` : ""}`
+          (r) =>
+            r.broadcast_id
+              ? `Broadcast ${r.broadcast_id} to ${r.total} recipient(s) (sent=${r.sent} queued=${r.queued} failed=${r.failed})`
+              : `${r.ok ? "Sent" : "Failed"} to ${r.to} (${r.delivery}) id=${r.message_id}${r.ask_id ? ` ask=${r.ask_id}` : ""}`
         );
+        if (!res.ok) process.exitCode = 1;
         break;
       }
       case "reply": {
         const askId = values.ask;
-        const text = positionals.slice(1).join(" ");
+        const text = await readMessageBody(values.file, positionals.slice(1));
         let to = values.to;
         if (!to && askId) {
           const orig = store.db
-            .prepare("SELECT * FROM messages WHERE ask_id = ? OR message_id = ? ORDER BY created_at DESC LIMIT 1")
+            .prepare("SELECT * FROM messages WHERE ask_id = ? OR message_id = ? ORDER BY created_at ASC LIMIT 1")
             .get(askId, askId);
           if (orig) to = orig.from_session;
         }
@@ -275,16 +619,38 @@ async function main() {
           expectsReply: false,
           askId,
           replyToId: askId,
+          allowBroadcastReplyId: values["allow-broadcast-reply"],
           room: values.room,
           maxHops: Number(values["max-hops"]) || 5,
+          deliveryMode: values.delivery,
+          fromFile: values.file !== undefined,
         });
+        if (res.filtered) {
+          if (values.json) {
+            output({ ...res, code: res.reason || "broadcast_ping_pong_blocked", retryable: false }, true);
+          } else {
+            console.error(`Blocked: ${res.reason || "broadcast_ping_pong_blocked"}`);
+          }
+          process.exitCode = 1;
+          break;
+        }
         output(res, values.json, (r) => `Replied to ${r.to} (${r.delivery}) hop=${r.hop_count}/${r.max_hops}`);
+        if (!res.ok) process.exitCode = 1;
+        break;
+      }
+      case "read": {
+        const targetId = positionals[1];
+        const msg = await readMessageById(store, identity, targetId, {
+          peek: values.peek,
+          workspaceRegistry,
+        });
+        output(msg, values.json, (m) => formatEnvelope(m, { mode: "inline" }));
         break;
       }
       case "drain": {
         const msgs = drainInbox(store, identity, { markRead: values["mark-read"] });
         output(msgs, values.json, (rows) =>
-          rows.length === 0 ? "No unread messages." : rows.map(formatEnvelope).join("\n\n")
+          rows.length === 0 ? "No unread messages." : rows.map((m) => formatEnvelope(m, { mode: "inline" })).join("\n\n")
         );
         break;
       }
@@ -293,7 +659,7 @@ async function main() {
           once: values.once || true,
           timeoutMs: Number(values.timeout) || 0,
         });
-        output(msgs, values.json, (rows) => rows.map(formatEnvelope).join("\n\n"));
+        output(msgs, values.json, (rows) => rows.map((m) => formatEnvelope(m, { mode: "inline" })).join("\n\n"));
         break;
       }
       case "tail": {
@@ -310,15 +676,107 @@ async function main() {
         );
         break;
       }
-      default:
-        throw new Error(`Unknown command: ${cmd}`);
+      case "hook": {
+        if (hookEvent === "SessionEnd") {
+          supersedeWaiter(resolveRewakeDir(store.homeDir), identity.session_id);
+        }
+        if (hookEvent !== "SessionEnd" && shouldSkipInteractiveRegistration({ cwd: hookCwd })) {
+          if (agyHook && !values.json) process.stdout.write("{}\n");
+          break;
+        }
+        if (hookEvent === "Stop" && hookInput?.stop_hook_active) break;
+        const res = runHook(store, identity, {
+          event: hookEvent,
+          room: values.room,
+          interactiveOnly: true,
+          cwd: hookCwd,
+        });
+        if (values.json) {
+          output(
+            {
+              event: res.event,
+              registered: res.registered,
+              unregistered: res.unregistered,
+              context: res.context,
+            },
+            true
+          );
+        } else if (agyHook) {
+          const out =
+            hookEvent === "Stop" ? toAgyStopHookOutput(res.context) : toAgyContextHookOutput(res.context);
+          process.stdout.write(`${out}\n`);
+        } else if (res.context) {
+          process.stdout.write(hookEvent === "Stop"
+            ? toStopHookOutput(res.event, res.context)
+            : toContextHookOutput(res.event, res.context));
+        }
+        break;
+      }
+      case "rewake": {
+        if (shouldSkipClaudeRewake({ env: process.env, cwd: process.cwd() })) {
+          break;
+        }
+        const ac = new AbortController();
+        const stop = () => ac.abort();
+        process.on("SIGINT", stop);
+        process.on("SIGTERM", stop);
+        try {
+          const res = await waitForRewake(store, identity, {
+            rewakeDir: resolveRewakeDir(store.homeDir),
+            timeoutMs: Number(values.timeout) || 0,
+            signal: ac.signal,
+          });
+          if (values.json) {
+            output(
+              { exit_code: res.exitCode, reason: res.reason, messages: res.messages },
+              true
+            );
+          } else if (res.output) {
+            process.stderr.write(res.output);
+          }
+          if (res.exitCode) process.exitCode = res.exitCode;
+        } finally {
+          process.off("SIGINT", stop);
+          process.off("SIGTERM", stop);
+        }
+        break;
+      }
     }
   } finally {
     store.close();
   }
 }
 
+async function readMessageBody(file, bodyArgs) {
+  const hasArgs = bodyArgs.length > 0;
+  if (file !== undefined && hasArgs) {
+    throw new HailError("Use either positional message text or --file, not both.", { code: "invalid_args" });
+  }
+  let text;
+  if (file === undefined) {
+    text = bodyArgs.join(" ");
+  } else if (file === "-") {
+    if (process.stdin.isTTY) {
+      throw new HailError("--file - requires piped stdin.", { code: "invalid_args" });
+    }
+    text = "";
+    process.stdin.setEncoding("utf8");
+    for await (const chunk of process.stdin) text += chunk;
+  } else {
+    text = await fs.readFile(file, "utf8");
+  }
+  if (!text.length) {
+    throw new HailError("Message text cannot be empty.", { code: "invalid_args" });
+  }
+  return text;
+}
+
 main().catch((err) => {
-  console.error(err?.message || err);
+  const wantsJson = process.argv.includes("--json");
+  if (wantsJson) {
+    console.error(JSON.stringify(formatJsonError(err), null, 2));
+  } else {
+    console.error(err?.message || err);
+  }
   process.exit(1);
 });

@@ -9,29 +9,86 @@ description: Cross-harness CLI walkie-talkie for multi-agent messaging and idle 
 
 ## Quick Commands
 
-- Register / update presence:
-  `hail register --name <alias> [--room <room>] [--status idle|thinking|tool]`
-- List active agents:
+- Register / refresh presence — **this one line, no flags**, and it is idempotent:
+  `hail reg`
+  One atomic call resolves the stable session id, the host PID and the workspace tab name, then
+  prints the result for self-verification, e.g.
+  `Registered hail-pi-bolt (01a2491c-…) [pi] status=idle pid=8712:alive id_src=env:PI_SESSION_ID pid_src=host-file:pi ws=herdr/t29 unread=0`
+  Do **not** hand-assemble `--session` / `--pid` / `--name`; only pass them to deliberately pin a
+  custom alias or when debugging identity resolution.
+- Release a pinned alias back to the workspace tab name (e.g. after renaming a tab):
+  `hail reg --reset-name`
+- Mark this session offline (keeps the row for history and alias reuse):
+  `hail unreg`
+- Inspect resolved local identity and read-only registration status (never writes to DB):
+  `hail whoami [--json]`
+- List active agents (`--all` includes offline):
   `hail who [--room <room>] [--json]`
-- Send a notification (no reply expected):
+- Send a notification (no reply expected; `--delivery auto|inline|pointer`):
   `hail send <target> "<message>"`
+- Send an exact UTF-8 file body (or `-` to read piped stdin; auto-uses pointer doorbell):
+  `hail send <target> --file <path|->`
 - Ask a question (expects reply, tracked by `askId`):
   `hail ask <target> "<question>"`
 - Reply to a received message (preserves `askId` & Loop Guard hop count):
   `hail reply --ask <askId> "<answer>"`
+- Broadcast one-way to live local sessions, optionally by alias prefix:
+  `hail send "@all" "<message>"`
+  `hail send --all-prefix <prefix> "<message>"`
+- A broadcast recipient may send one unicast response to its source:
+  `hail reply --to <source> --allow-broadcast-reply <broadcast_id> --file <path|->`
+- Fetch a specific message by id/unique prefix (especially after a `[hail] ... run: hail read <id>` pointer doorbell; add `--peek` to inspect without marking read):
+  `hail read <id> [--peek] [--json]`
+- Inspect delivery receipt for a message or broadcast (strictly read-only):
+  `hail msg <id> [--json]`
 - Read unread messages:
   `hail drain [--mark-read]`
-- Wait for one inbound message (for background watcher / Agy):
+- Wait for one inbound message (pull fallback when push delivery is unavailable):
   `hail watch --once`
 - Observe live room traffic (human operator):
   `hail tail [--limit 20]`
+- Diagnose SQLite health, hook/bridge version drift, and live session reachability:
+  `hail doctor [--json]`
+
+## Identity, Aliases & Provenance
+
+- One atomic resolver fills all three fields in a single call, and every result carries its origin:
+  - `id_src` (session id): `flag:--session` > `env:HAIL_SESSION_ID` > the harness's own token
+    (`env:PI_SESSION_ID`, `env:JCODE_SESSION_ID`, `env:JCODE_SESSION`,
+    `env:ANTIGRAVITY_CONVERSATION_ID`) > container ids
+    (`env:ORCA_AGENT_SESSION_ID` > `env:ORCA_TAB_ID` > `env:ORCA_TERMINAL_HANDLE` > `env:HC_TERMINAL_ID`)
+    > `pid:<pid source>` (unstable fallback).
+  - `pid_src` (host process): `flag:--pid` > `host-file:<harness>` (the harness bridge publishes
+    its real PID, zero latency) > `ancestor:<exe>` (process-tree walk, disk-cached) > `self`
+    (trusted only through the 90s heartbeat TTL, never an instant liveness check).
+- Stable ids make `hail reg` idempotent: running it again updates the same row instead of adding
+  another presence entry, and never leaves a session that is offline the moment the CLI exits.
+  A legacy `<harness>-<pid>` row from an older bridge is adopted (row + message references renamed)
+  on the first stable `reg`.
+- `name` is the alias peers address: the workspace tab name when available, else `<folder>-<pid>`.
+  A default alias follows tab renames automatically; `--name` / `HAIL_AGENT_NAME` pins a custom
+  alias (never overwritten), and `hail reg --reset-name` releases it. `--force` remains a last
+  resort because it drops the row and its alias/unread link.
+- The harness is stored in its own field, so aliases do not repeat the agent name
+  (e.g. `hail-herdr-c`, not `claude-code@hail-herdr-c`).
+- `hail who` appends `via=<id_src> pid=<pid> ws=<type>/<target>` so a stale or pid-less
+  registration is visible at a glance.
+
+## Harness Integration
+
+- Install / remove an integration (skill file or hooks):
+  `hail install <pi|claude|codex|agy>`, `hail uninstall <...>`; add `--dry-run` to preview.
+- Claude Code and Codex receive inbound messages as hook output (`additionalContext`), driven by
+  `hail hook <SessionStart|PostToolUse|Stop|SessionEnd>` entries in their settings. Installing also
+  migrates legacy `hail register…` / `hail drain…` hooks instead of leaving two competing sets.
+- Workspace adapters (`herdr`, `orca`, `acp-host`, `osc`) need no install; they read host env/CLI:
+  `hail workspaces list`.
 
 ## Protocol Rules (Loop Guard)
 
 1. Always check the `expects_reply` attribute on incoming `<hail ...>` envelopes.
-2. When `expects_reply="false"` (or `hop` reaches `max_hops`), **do not** send an acknowledgement reply back.
-3. Prefer `hail reply --ask <askId> "..."` when answering an `ask`, so the thread stays linked.
-
-## Antigravity Background Watcher
-- Only keep a background `hail watch --once` command running in **interactive** main sessions when idle; **do not** start background watchers inside `-p` print mode, subagents, or ephemeral Temp directories.
-- Run `hail unregister` when shutting down a session if applicable.
+2. When you receive a pointer notice (`[hail] from=... id=<id> unread=1 — run: hail read <id>`), run `hail read <id>` to fetch the full message and advance the receipt to `fetched_by_agent`.
+3. When `expects_reply="false"` (or `hop` reaches `max_hops`), **do not** send an acknowledgement reply back.
+4. Prefer `hail reply --ask <askId> "..."` when answering an `ask`, so the thread stays linked.
+5. Broadcast envelopes are one-way. Do not reply unless the operator explicitly supplies
+   `--allow-broadcast-reply <broadcast_id>`; Hail enforces this at the router.
