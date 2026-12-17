@@ -117,6 +117,8 @@ function migrateSchema(db) {
         created_at INTEGER NOT NULL,
         accepted_at INTEGER,
         fetched_at INTEGER,
+        queued_at_relay INTEGER,
+        relayed_at INTEGER,
         read_at INTEGER,
         replied_at INTEGER
       );
@@ -159,6 +161,9 @@ function migrateSchema(db) {
     if (!messageColumns.has("receipt_detail")) db.exec("ALTER TABLE messages ADD COLUMN receipt_detail TEXT NOT NULL DEFAULT ''");
     if (!messageColumns.has("accepted_at")) db.exec("ALTER TABLE messages ADD COLUMN accepted_at INTEGER");
     if (!messageColumns.has("fetched_at")) db.exec("ALTER TABLE messages ADD COLUMN fetched_at INTEGER");
+    // Wave 4 遠端中繼回條：queued_at_relay（暫存於中繼佇列時間）／relayed_at（經 Relay 拉回或推送時間）。
+    if (!messageColumns.has("queued_at_relay")) db.exec("ALTER TABLE messages ADD COLUMN queued_at_relay INTEGER");
+    if (!messageColumns.has("relayed_at")) db.exec("ALTER TABLE messages ADD COLUMN relayed_at INTEGER");
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_broadcast_recipient
       ON messages(broadcast_id, to_session) WHERE broadcast_id IS NOT NULL`);
 
@@ -419,11 +424,13 @@ export function insertMessage(db, msg) {
     INSERT INTO messages (
       message_id, ask_id, reply_to_id, from_session, from_name, to_session, to_name,
       room, text, attachments_json, expects_reply, hop_count, max_hops, delivery_status,
-      envelope_mode, receipt_detail, broadcast_id, is_broadcast, created_at, accepted_at, fetched_at
+      envelope_mode, receipt_detail, broadcast_id, is_broadcast, created_at, accepted_at, fetched_at,
+      queued_at_relay, relayed_at
     ) VALUES (
       @message_id, @ask_id, @reply_to_id, @from_session, @from_name, @to_session, @to_name,
       @room, @text, @attachments_json, @expects_reply, @hop_count, @max_hops, @delivery_status,
-      @envelope_mode, @receipt_detail, @broadcast_id, @is_broadcast, @created_at, @accepted_at, @fetched_at
+      @envelope_mode, @receipt_detail, @broadcast_id, @is_broadcast, @created_at, @accepted_at, @fetched_at,
+      @queued_at_relay, @relayed_at
     )
   `);
   stmt.run({
@@ -448,6 +455,8 @@ export function insertMessage(db, msg) {
     created_at: msg.created_at ?? Date.now(),
     accepted_at: msg.accepted_at ?? null,
     fetched_at: msg.fetched_at ?? null,
+    queued_at_relay: msg.queued_at_relay ?? null,
+    relayed_at: msg.relayed_at ?? null,
   });
   return getMessage(db, msg.message_id);
 }
@@ -519,6 +528,8 @@ export function formatMessageReceipt(msg) {
     created_at: msg.created_at ?? null,
     accepted_at: msg.accepted_at ?? null,
     fetched_at: msg.fetched_at ?? null,
+    queued_at_relay: msg.queued_at_relay ?? null,
+    relayed_at: msg.relayed_at ?? null,
     read_at: msg.read_at ?? null,
     replied_at: msg.replied_at ?? null,
     receipt_detail: msg.receipt_detail || "",
@@ -600,7 +611,12 @@ export function consumeBroadcastSuppression(db, broadcastId, recipientSession, s
     .run(Date.now(), broadcastId, recipientSession, senderSession).changes > 0;
 }
 
-export function updateDeliveryStatus(db, messageId, status, { receiptDetail, envelopeMode, acceptedAt, fetchedAt } = {}) {
+export function updateDeliveryStatus(
+  db,
+  messageId,
+  status,
+  { receiptDetail, envelopeMode, acceptedAt, fetchedAt, queuedAtRelay, relayedAt } = {}
+) {
   const sets = ["delivery_status = ?"];
   const params = [status];
   if (receiptDetail !== undefined) {
@@ -618,6 +634,14 @@ export function updateDeliveryStatus(db, messageId, status, { receiptDetail, env
   if (fetchedAt !== undefined) {
     sets.push("fetched_at = COALESCE(fetched_at, ?)");
     params.push(fetchedAt);
+  }
+  if (queuedAtRelay !== undefined) {
+    sets.push("queued_at_relay = COALESCE(queued_at_relay, ?)");
+    params.push(queuedAtRelay);
+  }
+  if (relayedAt !== undefined) {
+    sets.push("relayed_at = COALESCE(relayed_at, ?)");
+    params.push(relayedAt);
   }
   params.push(messageId);
   db.prepare(`UPDATE messages SET ${sets.join(", ")} WHERE message_id = ?`).run(...params);

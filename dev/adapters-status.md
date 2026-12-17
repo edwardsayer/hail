@@ -1,6 +1,6 @@
 # hail Adapter 支援狀態
 
-> 最後更新：2026-12-15（**依程式碼逐檔核對**，非依文件推測）
+> 最後更新：2026-12-17（Transport adapters 補述；其餘依程式碼逐檔核對，非依文件推測）
 > 對應版本：`package.json` 0.1.0
 > 重新驗證：`node --test test/*.test.mjs`、`node bin/hail.mjs adapters list`、`node bin/hail.mjs workspaces list`
 
@@ -44,6 +44,19 @@ pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` �
 
 > AGENTS.md 提到的 **T3 Code** 目前**沒有**對應 adapter（`workspaces list` 只有上表四個）。
 
+## 2.5 Transport adapters（跨機／跨網，第三軸）
+
+| adapter | 適用 machine | 契約能力 | 實作現況與缺口 |
+|---|---|---|---|
+| `ssh` | `machine add <name> --ssh <host>` | send / relay / health | ✅ `rpcOverStdio`（`hail connect` stdio NDJSON）、指數退避重連（ping 握手確認）與 `healthCheck()`；`syncSince` 不支援（即時串流） |
+| `via` | `machine add <name> --via <command>` | send / relay / health | ✅ 同上（本機子行程測試補齊覆蓋） |
+| `mcp` | `machine add <name> --transport mcp` | — | 🚧 預留：`available=false`，實際 `mcp2cli` 整合屬 `remote.mcp2cli-transport` |
+| `relay`（machine 屬性 `relay: true`） | `machine add <name> --relay` | （不撥號） | ✅ `dispatchMessage` 寫入本地 `queued_at_relay` 佇列，等對方 `hail connect --subscribe <name>` 取走（推送時記 `relayed_at`） |
+
+- 程式位置：`src/adapters/transport/`（`registry.mjs`、`ssh.mjs`、`mcp.mjs`、`machines.mjs`、`connect-server.mjs`、`loop-guard.mjs`）；`src/remote/connect.mjs` 與 `src/remote/machines.mjs` 保留為向後相容層。
+- `hail transports list` 列出 adapter 與可用性；`hail machine ls` 顯示 relay 型 machine。
+- 遠端仍**不交換 presence**（缺口 #6）；`who` 看不到遠端 session。
+
 ## 3. 實際喚醒結果（harness × workspace）
 
 `dispatchMessage()` 的順序是：先 `registry.deliver()`（harness），**只有回傳非 `woken`** 才往 `workspace.hostWake()` 退。
@@ -65,7 +78,7 @@ pid 鏈：`--pid` > `host-file:<harness>` > `ancestor:<exe>` > `self`（`self` �
 3. **`capabilities` 僅部分被路由消費**：目前只有 `queue-while-busy` 會影響 `dispatchMessage()`，其餘能力標籤尚未參與路徑選擇。
 4. **`formatEnvelope()` 已強制要求持久化 `message_id`**：`hail` 本體發出的所有 `inline` 與 `pointer` envelope 皆具完整 DB 來源；唯外部宿主若繞過 `hail` 自行注入純文字，仍不在本機 DB 對帳範圍內。
 5. **`jcode` 沒有 install bridge**：presence 依賴 agent 自願維持 `hail watch`；`antigravity` 已由 `SessionStart` hook 自動註冊、由 `PreInvocation`/`Stop` hook 保底補收，但因 hook 子行程拿不到 `ANTIGRAVITY_LS_ADDRESS`/`ANTIGRAVITY_CSRF_TOKEN`，仍需跑一次 `hail reg` 升級為 `agentapi` 即時直投。
-6. **遠端（`machine` / `connect`）只有訊息透傳**，不交換 presence；`who` 看不到遠端 session。
+6. **遠端（`machine` / `connect`）只有訊息透傳**，不交換 presence；`who` 看不到遠端 session（Transport Adapter 抽象與 relay 佇列已於 `remote.transport-abstraction` 落地，presence 與 `mcp` transport 屬後續 stage）。
 7. **pi bridge 換版需重啟 pi 才生效**；bridge 內嵌的 node 路徑已改為 fnm `aliases/default`（避免 `fnm_multishells/*` 被清理後失效）。
 
 ## 5. 身分 / 別名 / 存活規則（速查）

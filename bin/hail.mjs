@@ -18,6 +18,7 @@ import { removeAgyEndpoint, writeAgyEndpoint } from "../src/adapters/harness/agy
 import { createWorkspaceRegistry } from "../src/adapters/workspace/registry.mjs";
 import { addMachine, listMachines, removeMachine } from "../src/remote/machines.mjs";
 import { runConnectServer, startRemoteRelay } from "../src/remote/connect.mjs";
+import { createTransportRegistry } from "../src/adapters/transport/registry.mjs";
 import {
   dispatchMessage,
   drainInbox,
@@ -71,7 +72,9 @@ Commands:
   adapters                 List, install, or uninstall harness adapters (list | install <id> | uninstall <id>)
   workspaces               List, install, or uninstall workspace adapters (list | install <id> | uninstall <id>)
   machine                  Manage remote machines (add | ls | rm)
+                           add: --ssh <host> | --via <command> | --relay (peer dials in via connect --subscribe)
   connect                  Start stdio NDJSON relay server or connect to peer
+  transports               List transport adapters (list)
 
 Global Options:
   --home <dir>             Override HAIL_HOME directory
@@ -89,6 +92,9 @@ Global Options:
   --allow-broadcast-reply <id>  Allow one unicast reply to the sender of a broadcast
   --reset-name             With reg: hand the alias back to the default (tab name / <folder>-<pid>)
   --force                  With reg: remove existing registration, then register fresh (last resort)
+  --ssh <host>             With machine add: ssh host running hail connect
+  --via <command>          With machine add: command spawning remote hail connect (stdio NDJSON)
+  --relay                  With machine add: peer connects in via hail connect --subscribe; queue locally
   --dry-run                Preview install/uninstall changes without writing files
   --json                   Output JSON
   --skill                  Print agent SKILL manual and exit
@@ -160,6 +166,7 @@ async function main() {
       "dry-run": { type: "boolean", default: false },
       ssh: { type: "string" },
       via: { type: "string" },
+      relay: { type: "boolean", default: false },
       subscribe: { type: "string" },
       peer: { type: "string" },
       as: { type: "string" },
@@ -241,8 +248,18 @@ async function main() {
     const sub = positionals[1] || "ls";
     if (sub === "add") {
       const name = positionals[2];
-      const m = addMachine({ name, ssh: values.ssh, via: values.via, explicitHome: values.home });
-      output(m, values.json, (x) => `Added machine ${x.name} (${x.via ? `via: ${x.via}` : `ssh: ${x.ssh}`})`);
+      const m = addMachine({
+        name,
+        ssh: values.ssh,
+        via: values.via,
+        relay: values.relay,
+        explicitHome: values.home,
+      });
+      output(m, values.json, (x) =>
+        `Added machine ${x.name} (${
+          x.relay ? "relay: peer connects with --subscribe" : x.via ? `via: ${x.via}` : `ssh: ${x.ssh}`
+        })`
+      );
       return;
     }
     if (sub === "ls" || sub === "list") {
@@ -250,7 +267,12 @@ async function main() {
       output(list, values.json, (rows) =>
         rows.length === 0
           ? "No remote machines configured."
-          : rows.map((m) => `- ${m.name}: ${m.via ? `via=${m.via}` : `ssh=${m.ssh}`} [${m.status}]`).join("\n")
+          : rows
+              .map(
+                (m) =>
+                  `- ${m.name}: ${m.relay ? "relay (connect --subscribe)" : m.via ? `via=${m.via}` : `ssh=${m.ssh}`} [${m.status}]`
+              )
+              .join("\n")
       );
       return;
     }
@@ -286,6 +308,26 @@ async function main() {
     });
     await server.closed;
     return;
+  }
+
+  if (cmd === "transports") {
+    const sub = positionals[1] || "list";
+    if (sub === "list" || sub === "ls") {
+      const transportRegistry = createTransportRegistry();
+      const list = transportRegistry.list();
+      output(list, values.json, (rows) =>
+        rows
+          .map(
+            (r) =>
+              `- ${r.id}${r.available ? "" : " (unavailable)"}${r.reserved ? " [reserved]" : ""}` +
+              `${r.capabilities.length ? ` (${r.capabilities.join(", ")})` : ""}` +
+              `${r.reason ? ` — ${r.reason}` : ""}`
+          )
+          .join("\n")
+      );
+      return;
+    }
+    throw new Error(`Unknown transports subcommand: ${sub}`);
   }
 
   if (cmd === "adapters") {
