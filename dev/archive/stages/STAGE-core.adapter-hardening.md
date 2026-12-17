@@ -3,7 +3,7 @@ schema_version: 2
 track: core
 tags: [hail, core, adapters, hardening, claude, orca, jcode, plugins]
 stage: adapter-hardening
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-core
 branch: feat/core
 authorized_through: local_integration
@@ -16,19 +16,16 @@ depends_on:
 history:
   - "2026-12-17: 收斂 dev/adapters-status.md §4 既有缺口與 agent-plugins 打包評估立案"
   - "2026-12-17: 依 16:49 使用者授權轉為 doing，於 D:\\GitDev\\hail-wt-core（feat/core）開始實作"
-wait_on: external
-wait_release_condition: external: hail-main 核配 master 合併時段後由本軌執行本地整合與 finalize 歸檔
-wait_summary: feat/core 已交付驗證通過（102/102），待 hail-main 核配序列化 master 合併時段
-wait_since: 2026-12-17
+  - "2026-12-17: 併入 master (be3c377) 並通過全量測試 102/102，finalize 歸檔"
 ---
 # Stage: core.adapter-hardening — 既有 Adapter 缺口收斂與插件打包評估
 
 ## 1. 現況摘要
 - 進度：完成 4；移交 0
-- 當前焦點：已交付、待核配整合（`feat/core` `841e1ae` 已通過全量測試 102/102，待 `hail-main` 核配 `master` 序列化合併時段後執行本地整合與 finalize 歸檔）
-- 阻塞：無（等待外部核配主線合併時段）
-- 下一步：待 `hail-main` 核配 `master` 合併時段後執行 `--no-ff` 合入與 finalize 歸檔（`core.t3-code-adapter` 維持 `backlog` 延後）
-- 最後更新：2026-12-17（R1）
+- 當前焦點：已完成並併入 master（be3c377）
+- 阻塞：無
+- 下一步：已完成全部授權工項並歸檔，收工待機；core.t3-code-adapter 維持 backlog
+- 最後更新：2026-12-17（R2）
 
 ## 2. 目標與範圍
 處理 `dev/adapters-status.md` §4 記錄的既有實作缺口與跨客戶端打包評估：
@@ -37,7 +34,7 @@ wait_since: 2026-12-17
 3. **`orca` / `osc` `hostWake` 與 `jcode` 自動掛載評估**：評估 Orca terminal/chat 喚醒補位與 `jcode` install/bridge 可行性（`adapters-status.md` §4 #1, #5）。
 4. **`agent-plugins.org` v1.0.0 打包評估**：依 `security-governance-and-diagnostics-proposal.md` §4 階段四評估將 Skill + Hooks 封裝為標準插件包（`plugin.json`、`skills/`、`extensions["dev.hail"]`）。
 
-規格依據：[adapters-status.md](../adapters-status.md) 與 [security-governance-and-diagnostics-proposal.md](../specs/proposals/security-governance-and-diagnostics-proposal.md)。
+規格依據：[adapters-status.md](../../adapters-status.md) 與 [security-governance-and-diagnostics-proposal.md](../../specs/proposals/security-governance-and-diagnostics-proposal.md)。
 
 ## 2.x 已交由主控自行決定的項目
 - 路由 `capabilities` 優先順序權重表
@@ -74,5 +71,16 @@ wait_since: 2026-12-17
 - Spec：已同步（dev/adapters-status.md、dev/specs/hail.architecture.md、dev/origin-journey.md）
 - 續接：4 項工項與 DoD 驗證均已於 `D:\GitDev\hail-wt-core`（`feat/core` `841e1ae`）完成，待 `hail-main` 核配獨佔 `master` 合併時段後執行本地整合與 finalize 歸檔（`core.t3-code-adapter` 續維持 `backlog` 延後）。
 - 下一步：待 `hail-main` 核配 `master` 合併時段後合入並 finalize
-<!-- track-next:1 -->
-<!-- track-exit:1 -->
+
+### R2（2026-12-17）：完成本地整合至 master（be3c377）與 finalize 歸檔
+- 授權依據：2026-12-17 16:49 使用者指令「授權 hail-core 執行後續工項」（`authorized_through: local_integration`）及 `hail-main` 核配最後獨佔合併時段（`msg_72f5d1d51f9c`）
+- 做了什麼：依核配獨佔合併時段於 `D:\GitDev\hail`（`master`）執行 `git merge --no-ff feat/core`（`be3c377`），通過主線全量測試 `102/102`，並執行本 stage 的 finalize 歸檔與 `TRACK-core.md` 同步。
+- 回合結果：done
+- 回合出口：complete
+- 證據：merge: repo=D:\GitDev\hail (branch=master) base=c45623e head=be3c377 (merge --no-ff feat/core 5c27c2a)
+- 證據：command: node --test test/*.test.mjs (in D:\GitDev\hail) → PASS (102/102, 0 fail, 0 skipped)
+- Spec：已同步
+- 續接：已結案歸檔；本輪 16:49 授權之三個順位工項（`security-difc-governance`、`scheduled-callback-macro`、`adapter-hardening`）均已完成並歸檔，`core.t3-code-adapter` 維持 `backlog` 延後。
+- 下一步：收工待機，不執行 push／tag／發布或 `core.t3-code-adapter`
+<!-- track-next:2 -->
+<!-- track-exit:2 -->
