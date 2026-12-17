@@ -59,7 +59,7 @@ export function resolveHookActivity(event, hookInput = {}) {
 export function runHook(
   store,
   identity,
-  { event, room = "global", interactiveOnly = false, cwd = process.cwd(), env = process.env, hookInput = null, hostHintDir = "" } = {}
+  { event, room, interactiveOnly = false, cwd = process.cwd(), env = process.env, hookInput = null, hostHintDir = "" } = {}
 ) {
   if (!event) throw new Error("Hook event is required (e.g. hail hook SessionStart)");
   if (!SUPPORTED_EVENTS.has(event)) throw new Error(`Unsupported hook event: ${event}`);
@@ -98,7 +98,11 @@ export function runHook(
     });
   }
 
-  const messages = DRAIN_EVENTS.has(event) ? drainInbox(store, identity, { markRead: true }) : [];
+  const currentSession = getSession(store.db, identity.session_id);
+  const messages =
+    DRAIN_EVENTS.has(event) && currentSession?.role !== "writer"
+      ? drainInbox(store, identity, { markRead: true })
+      : [];
   return { event, messages, context: formatHookContext(messages), registered, unregistered: false, activity };
 }
 

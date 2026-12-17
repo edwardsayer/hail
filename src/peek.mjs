@@ -1,5 +1,6 @@
 import { isPeekDisabled, readHostHintRaw } from "./adapters/harness/host-identity.mjs";
 import { HailError } from "./errors.mjs";
+import { assertCanPeek, collectTargetSensitivityLabels } from "./policy.mjs";
 import { evaluateSessionLiveness, getSession } from "./store.mjs";
 
 function escapeAttr(val) {
@@ -26,10 +27,14 @@ export async function peekSession(
     hostHintDir = "",
     harnessRegistry = null,
     workspaceRegistry = null,
+    callerSession = null,
     env = process.env,
     now = Date.now(),
   } = {}
 ) {
+  if (callerSession) {
+    assertCanPeek(callerSession);
+  }
   if (!target) {
     throw new HailError("Target session is required for hail peek.", {
       code: "invalid_args",
@@ -43,6 +48,7 @@ export async function peekSession(
       retryable: false,
     });
   }
+  const targetSensitivityLabels = collectTargetSensitivityLabels(db, targetSession);
 
   const liveness = evaluateSessionLiveness(targetSession, { now });
   const lastActivityAt = targetSession.last_activity_at ?? null;
@@ -66,6 +72,7 @@ export async function peekSession(
     last_seen_sec: lastSeenSec,
     last_activity_at: lastActivityAt,
     last_activity_sec: lastActivitySec,
+    target_sensitivity_labels: targetSensitivityLabels,
     peek_disabled: false,
     user_draft_present: false,
   };
