@@ -34,5 +34,21 @@ export function createWorkspaceRegistry(customAdapters = []) {
       }
       return adapter.hostWake(session, envelope, opts);
     },
+    async install(id, opts = {}) {
+      const adapter = byId.get(id);
+      if (!adapter) throw new Error(`Unknown workspace adapter: ${id}`);
+      if (typeof adapter.install !== "function") {
+        return { id: adapter.id, installed: false, dryRun: Boolean(opts.dryRun), detail: "no install hook needed; uses host env/CLI" };
+      }
+      return adapter.install(opts);
+    },
+    async uninstall(id, opts = {}) {
+      const adapter = byId.get(id);
+      if (!adapter) throw new Error(`Unknown workspace adapter: ${id}`);
+      if (typeof adapter.uninstall !== "function") {
+        return { id: adapter.id, uninstalled: false, dryRun: Boolean(opts.dryRun), detail: "no uninstall hook needed; uses host env/CLI" };
+      }
+      return adapter.uninstall(opts);
+    },
   };
 }

@@ -1,4 +1,38 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+
+/**
+ * Herdr exposes the human tab name only through `hc get <id>` labels.where,
+ * formatted as "<space> / <tab>" (e.g. "hail / hail-herdr-c").
+ */
+export function parseHerdrTabName(raw) {
+  try {
+    const info = JSON.parse(raw);
+    const where = info?.labels?.where;
+    if (typeof where === "string" && where) {
+      const idx = where.lastIndexOf(" / ");
+      return (idx >= 0 ? where.slice(idx + 3) : where).trim();
+    }
+    if (typeof info?.name === "string" && info.name) return info.name;
+  } catch {
+    // not JSON; fall through
+  }
+  return "";
+}
+
+export function resolveHerdrTabName(env = process.env) {
+  if (env.HC_TERMINAL_NAME) return env.HC_TERMINAL_NAME;
+  if (env.HERDR_TAB_NAME) return env.HERDR_TAB_NAME;
+  const target = env.HC_TERMINAL_ID;
+  if (!target) return "";
+  // Avoid spawning `hc` for synthetic env objects (tests / overrides).
+  if (env !== process.env) return "";
+  try {
+    const raw = execFileSync("hc", ["get", target], { encoding: "utf8", timeout: 2000, windowsHide: true });
+    return parseHerdrTabName(raw);
+  } catch {
+    return "";
+  }
+}
 
 export function formatTabTitle(name, status = "idle", unread = 0) {
   const prefix = unread > 0 ? `[${unread}] ` : "";
@@ -14,7 +48,7 @@ export const herdrWorkspaceAdapter = {
         matched: true,
         workspaceType: "herdr",
         workspaceTarget: env.HC_TERMINAL_ID || env.HERDR_PANE_ID || "herdr",
-        tabName: env.HC_TERMINAL_NAME || env.HC_TERMINAL_ID || "",
+        tabName: resolveHerdrTabName(env) || env.HC_TERMINAL_ID || "",
       };
     }
     return { matched: false };

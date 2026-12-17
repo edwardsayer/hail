@@ -60,6 +60,7 @@ export function runConnectServer({
           expectsReply: op === "ask" ? true : Boolean(req.expectsReply),
           askId: req.askId || null,
           replyToId: req.replyToId || null,
+          allowBroadcastReplyId: req.allowBroadcastReplyId || null,
           room: req.room || "global",
           maxHops: req.maxHops || 5,
         });
