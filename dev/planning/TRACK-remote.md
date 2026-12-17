@@ -21,7 +21,7 @@ history:
 | 規劃根 | `D:\GitDev\hail\dev` |
 
 ## 1. 目標
-將 `src/remote/` 的單一 `ssh`/`via` stdio NDJSON 管道升級為可插拔的 **`Transport Adapter`（`ssh` | `via` | `mcp`）**，導入 `mcp2cli` 游標離線續傳與跨網回條（`queued_at_relay` / `relayed_at` / `room_ack`），並落地 Always-on 雲端中繼郵局（MCP `2026-07-28` Hub / `cli2mcp`），達成筆電關機離線暫存、跨網 Loop Guard 與跨機唯讀觀測。
+將 `src/remote/` 的單一 `ssh`/`via` stdio NDJSON 管道升級為可插拔的 **`Transport Adapter`（`ssh` | `via` | `mcp`）**，以**單一選配 Local Gateway** 統一持有對外長連線與 `mcp2cli` 游標續傳（本機互敲維持無 Daemon 直連 SQLite WAL），並落地 Always-on 雲端中繼郵局（MCP `2026-07-28` Hub / `cli2mcp`），達成筆電關機離線暫存、跨網 Loop Guard 與跨機唯讀觀測。
 
 ## 2. Stage 清單
 <!-- 只列全部未歸檔及最近一次 finalize 歸檔批次；下一批歸檔替換上一批列，原件保留 archive。TRACK 不另加輪次記錄章節。 -->

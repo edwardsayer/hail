@@ -7,6 +7,7 @@ history:
   - "2026-12-02: 補充原生 SDK / ACP UI 宿主場景（Host Control Plane、Session Token、Host-side Watcher）"
   - "2026-12-05: 回填實作現況：reg/unreg/--force、hook bridge、install/uninstall、workspace tab 名稱偵測與別名規則"
   - "2026-12-17: 新增 Transport Adapter 第三軸（ssh/via/reserved mcp）、relay 回條欄位（queued_at_relay/relayed_at）與跨機 Loop Guard 規格"
+  - "2026-12-17: 拍板 Hybrid 運行模型：本機協作維持無 Daemon SQLite WAL 直連；遠端連線池與 WebUI 統一收斂為選配單一 Local Gateway"
 ---
 # hail.architecture — 去中心化跨 Harness CLI 對講機系統架構與規格
 
@@ -281,6 +282,9 @@ sequenceDiagram
    - harness 已是獨立欄位（`who`、路由與 deliver 都使用它），別名只需要人類可辨識的位置資訊：workspace tab 名，否則 `<folder>-<pid>`。`name_is_default` 會持久化：預設別名隨 tab 改名自動跟隨，`--name`／`HAIL_AGENT_NAME` 指定的名稱黏住不被覆蓋，`reg --reset-name` 可交還預設別名（不必刪 row）。同一 tab 若有多個程序共用別名，`getSession` 依 `last_seen_at` 取最新者；需要精確路由時改用 `session_id`。
 7. **為何將跨機傳送抽為第三軸 Transport Adapter，而不直接改寫 Router？**
    - 跨機/跨網未來要接 `mcp2cli` 與雲端 Hub（後續 stage），Router 不應知道撥號細節；以 `src/adapters/transport/registry.mjs` 依 machine 設定選 `ssh`／`via`／預留 `mcp`，並保留 `src/remote/` 舊匯入路徑，讓既有 `hail machine`／`hail connect`／`test/remote-connect.test.mjs` 零變更向後相容。Loop Guard 抽為 `loop-guard.mjs` 单一實作，避免 Router 與 Transport 兩邊規則飄移。
+8. **為何採用 Hybrid 運行模型（本機直連 SQLite WAL ＋ 遠端／WebUI 收斂為單一 Local Gateway）？**（2026-12-17 拍板）
+   - **本機協作不依賴常駐 Daemon**：`hail reg`/`send`/`read`/`hook`/`peek` 維持透過 `store.mjs` 直連 `~/.hail/hail.db`（SQLite WAL），避免背景服務故障成為全場單點失效，也確保 Hook 零額外延遲；儲存不變量與授權邊界由 `store.mjs`/`router.mjs` 交易層把關。
+   - **遠端連線與 WebUI 收斂為單一選配 Local Gateway**：避免多個視窗重複連線同一個 Cloud Hub 或互搶 `last_cursor`，同時集中持有記憶體內的 `startRelay().health()`、Webhook callback 入口與 WebUI Loopback HTTP/SSE 投影；Gateway 未啟動時本機互敲照常運作，啟動後依游標自動補齊離線跨網訊息。
 
 ---
 

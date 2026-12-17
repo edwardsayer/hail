@@ -4,6 +4,7 @@ tags: [hail, proposal, remote, mcp, mcp2cli, relay, webhook, architecture]
 history:
   - "2026-12-15: 依據跨平台多 Agent 協作實戰案例與 mcp2cli (MCP 2026-07-28) 調研，建立雲端中繼與聯邦式傳輸演進提案"
   - "2026-12-16: 重構範圍：將純本機的「通知與原文邊界」、「Provenance 對帳」與「本機多階段送達回條」抽離至 Wave 1（message-envelope-and-receipt-proposal.md），本文件聚焦 Wave 4 跨網聯邦傳輸、雲端 Hub 與 Webhook Bot 整合"
+  - "2026-12-17: 採納 Hybrid Local Gateway 邊界：本機協作維持無 Daemon 直連 SQLite WAL；對外 Transport 連線池（ssh/via/mcp2cli）、Webhook callback 與 WebUI 狀態投影收斂為單一選配 Local Gateway"
 ---
 # 需求提案：Hail 跨網聯邦傳輸、雲端中繼郵局與 MCP Hub 整合路線（Wave 4）
 

@@ -25,7 +25,7 @@ history:
 ## 2. 目標與範圍
 打通本機 `hail` 透過外部 `mcp2cli`（MCP `2026-07-28` + `SEP-3415`）與遠端 MCP Server 互通及離線補收：
 1. **實作 `src/adapters/transport/mcp.mjs`**：直接管理 `mcp2cli <hub> events stream`（不走 `mcp2cli daemon`），於 Windows 讀取 stdout NDJSON 並支援斷線指數退避重連；未安裝 `mcp2cli` 時僅停用 `mcp` transport，不影響本機操作。
-2. **兩段式游標續傳**：於 `~/.hail/relays/<hub>.json` 保存 `last_cursor`；啟動或喚醒後先跑 `events poll --cursor` 排空 backlog（以 `message_id` `INSERT OR IGNORE` 去重），再接回 `events stream`。
+2. **單一 Local Gateway 連線池與兩段式游標續傳**：由單一選配 Local Gateway 實例持有對外 `ssh`/`via`/`mcp2cli` 連線池與 `health()` 狀態投影，避免多視窗重複連線與互搶 `~/.hail/relays/<hub>.json` `last_cursor`；啟動或喚醒後先跑 `events poll --cursor` 排空 backlog（以 `message_id` `INSERT OR IGNORE` 去重），再接回 `events stream`。本機內部協作不依賴 Gateway。
 3. **強制門鈴與 `room_ack`**：遠端入站訊息一律透過 Wave 1 Pointer Envelope 寫入並標記來源 DIFC taint；本地目標執行 `hail read` 進入 `fetched_by_agent` 後回傳 Hub `room_ack(message_id)`。
 4. **跨機 `peek` 與輕量 Hub 成員心跳**：補齊 `connect.mjs` / transport `{ op: "peek" }` 與邏輯在線名單同步。
 

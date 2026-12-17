@@ -38,6 +38,7 @@ history:
 - **原型審查順序鐵律**：`webui.architecture-and-prototype` 產出互動原型後，必須先交使用者檢視鎖定 `approved_rev`，嚴禁未經使用者確認即進入正式實作或派發盲審。
 
 ## 3. 跨 stage 注意事項
+- **Hybrid Local Gateway 整合**：本機內部協作維持 CLI 直連 SQLite WAL（無單點失效）；`hail ui` 作為 Local Gateway 對人類暴露的唯讀觀測表面（於 `webui.local-dashboard-mvp` 先獨立唯讀啟動，於 `webui.federated-topology-monitor` 對接 Local Gateway 記憶體中的 `relay.health()` 與游標延遲投影）。
 - `webui.local-dashboard-mvp` 僅依賴 `core.wave1-baseline` 既有的 `openReadOnlyStore()`、`runDoctor()`、`who` 與 `msg` 回條 API；跨網與 Cloudbots 監控則接在 `webui.federated-topology-monitor`。
 
 ## 4. 規格與依據

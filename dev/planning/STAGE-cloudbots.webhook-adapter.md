@@ -3,7 +3,11 @@ schema_version: 2
 track: cloudbots
 tags: [hail, cloudbots, webhook, harness, hmac, poc]
 stage: webhook-adapter
-status: backlog
+status: todo
+worktree: D:\GitDev\hail-wt-cloudbots
+branch: feat/cloudbots
+authorized_through: local_integration
+authorization_ref: "2026-12-17 使用者開啟 hail-cloudbots 並指示往下續作"
 specs:
   - specs/proposals/cloud-relay-and-mcp-federation-proposal.md
   - specs/hail.architecture.md
@@ -11,14 +15,15 @@ depends_on:
   - core.wave1-baseline
 history:
   - "2026-12-17: 自 cloud-relay-and-mcp-federation-proposal §4.2 階段一與 §5.3 轉換立案"
+  - "2026-12-17: 使用者開啟 hail-cloudbots 並核准續作，轉為 todo 並配賦 feat/cloudbots worktree"
 ---
 # Stage: cloudbots.webhook-adapter — 出站 `webhook` Harness Adapter 與 HMAC 回呼契約
 
 ## 1. 現況摘要
 - 進度：完成 0；移交 0
-- 當前焦點：待使用者核准（可獨立於雲端 MCP Hub 先行驗證出站 HTTP Webhook Bot）
+- 當前焦點：已獲使用者核准啟動，待 `hail-cloudbots` 於 `D:\GitDev\hail-wt-cloudbots`（`feat/cloudbots`）接手實作
 - 阻塞：無
-- 下一步：獲授權轉為 `todo` 後，設計靜態／半靜態 Webhook Bot 節點設定 schema 與 `webhook` Harness Adapter
+- 下一步：於 `D:\GitDev\hail-wt-cloudbots` 執行 `track-ingest` 接手，設計 Webhook Bot 節點註冊格式、`webhook` Harness Adapter 與回呼驗簽（對齊 Hybrid Local Gateway 回呼入站模型）
 - 最後更新：2026-12-17
 
 ## 2. 目標與範圍
