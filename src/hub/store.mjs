@@ -494,6 +494,62 @@ export function listHubTasks(db, { status = "" } = {}) {
   return rows.map(hydrateHubTask);
 }
 
+/**
+ * 原子認領 task（跨 process 安全）：以 `BEGIN IMMEDIATE` + 條件式 UPDATE 確保同一 pending task
+ * 只會被一個 runner 認領（`pending` → `in_progress`）。
+ *   - `taskId` 指定時：僅當該 task 為 pending 才認領；不存在回 `{claimed:false, task:null, notFound:true}`。
+ *   - 未指定 `taskId` 時：依建立時間取第一筆符合 `to`（前綴）的 pending task 認領；無則 `task:null`。
+ * 只接受 `pending` 作為認領起點（`in_progress` 不會被重複認領；defer 的 task 不會被同一 runner 重吃）。
+ */
+export function claimHubTask(db, { taskId = "", to = "", now = Date.now() } = {}) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (taskId) {
+      const row = db.prepare("SELECT * FROM hub_tasks WHERE task_id = ?").get(String(taskId));
+      if (!row) {
+        db.exec("ROLLBACK");
+        return { claimed: false, task: null, notFound: true };
+      }
+      if (row.status !== "pending") {
+        db.exec("COMMIT");
+        return { claimed: false, task: hydrateHubTask(row) };
+      }
+      const res = db
+        .prepare("UPDATE hub_tasks SET status = 'in_progress', updated_at = ? WHERE task_id = ? AND status = 'pending'")
+        .run(now, String(taskId));
+      db.exec("COMMIT");
+      if (Number(res.changes) > 0) return { claimed: true, task: getHubTask(db, taskId) };
+      return { claimed: false, task: getHubTask(db, taskId) };
+    }
+    const filters = ["status = 'pending'"];
+    const params = [];
+    if (to) {
+      filters.push("(to_name = ? OR to_name LIKE ?)");
+      params.push(String(to), `${String(to)}/%`);
+    }
+    const row = db
+      .prepare(`SELECT * FROM hub_tasks WHERE ${filters.join(" AND ")} ORDER BY created_at ASC, rowid ASC LIMIT 1`)
+      .get(...params);
+    if (!row) {
+      db.exec("COMMIT");
+      return { claimed: false, task: null };
+    }
+    const res = db
+      .prepare("UPDATE hub_tasks SET status = 'in_progress', updated_at = ? WHERE task_id = ? AND status = 'pending'")
+      .run(now, row.task_id);
+    db.exec("COMMIT");
+    if (Number(res.changes) > 0) return { claimed: true, task: getHubTask(db, row.task_id) };
+    return { claimed: false, task: null };
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore rollback race
+    }
+    throw error;
+  }
+}
+
 export function completeHubTaskForReply(db, parent, result, { now = Date.now() } = {}) {
   const askId = parent?.ask_id || parent?.message_id;
   if (!askId) return null;

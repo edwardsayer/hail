@@ -295,6 +295,74 @@ test("Dot MCP Events: auth boundary, pointer bell → room_fetch → room_ack �
       (err) => err instanceof HubEventsError && err.status === 401
     );
 
+    // P1-1：fetch 失敗時 checkpoint 不前進，重試可重播未處理事件（不略過）
+    const retry1 = await hubRpc(
+      hub.url,
+      "tools/call",
+      {
+        name: "room_send",
+        arguments: {
+          to: "dot-retry",
+          from: "laptop/pi-agent",
+          from_machine: "laptop",
+          text: "retry one",
+          expects_reply: false,
+          ask_id: "ask-retry-1",
+        },
+      },
+      { token: "dot-secret" }
+    );
+    const retry2 = await hubRpc(
+      hub.url,
+      "tools/call",
+      {
+        name: "room_send",
+        arguments: {
+          to: "dot-retry",
+          from: "laptop/pi-agent",
+          from_machine: "laptop",
+          text: "retry two",
+          expects_reply: false,
+          ask_id: "ask-retry-2",
+        },
+      },
+      { token: "dot-secret" }
+    );
+    const retryClient = createHubEventsClient({
+      url: hub.url,
+      token: "dot-secret",
+      to: "dot-retry",
+      profile: "openai-dot",
+    });
+    const originalFetchMessage = retryClient.fetchMessage;
+    let failOnce = true;
+    retryClient.fetchMessage = async (id) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("simulated fetch failure");
+      }
+      return originalFetchMessage(id);
+    };
+    await assert.rejects(() => retryClient.receiveOnce({ limit: 10 }), /simulated fetch failure/);
+    assert.equal(retryClient.cursor, "", "checkpoint must not advance before event is processed");
+    const untouched1 = getHubMessage(hub.db, retry1.structuredContent.message_id);
+    assert.equal(untouched1.fetched_at, null);
+    assert.equal(untouched1.room_ack_at, null);
+
+    const recovered = await retryClient.receiveOnce({ limit: 10 });
+    assert.equal(recovered.deliveries.length, 2);
+    assert.deepEqual(
+      recovered.deliveries.map((d) => d.fetched.text),
+      ["retry one", "retry two"]
+    );
+    assert.ok(retryClient.cursor !== "");
+    assert.equal(retryClient.cursor, recovered.cursor);
+    for (const id of [retry1.structuredContent.message_id, retry2.structuredContent.message_id]) {
+      const row = getHubMessage(hub.db, id);
+      assert.equal(row.delivery_status, "room_acked");
+    }
+    assert.equal((await retryClient.receiveOnce({ limit: 10 })).deliveries.length, 0);
+
     const unsub = await dot.unsubscribe();
     assert.equal(unsub.removed, true);
   } finally {
@@ -357,7 +425,7 @@ test("Dot initiated room_send wakes local agent through mcp relay (pointer envel
 
     // 本機 relay 收到 → 強制 Pointer Envelope＋DIFC taint，喚醒目標
     const inbox = await waitFor(() => {
-      const rows = drainInbox(store, localPi);
+      const rows = drainInbox(store, localPi, { markRead: true });
       return rows.length >= 1 ? rows : null;
     });
     const inbound = inbox.find((m) => m.message_id === sent.message_id);
@@ -368,8 +436,17 @@ test("Dot initiated room_send wakes local agent through mcp relay (pointer envel
     assert.equal(inbound.hop_count, 1);
     assert.equal(inbound.max_hops, 3);
     assert.equal(inbound.from_name, "openai-dot/dot-bot");
-    assert.equal(inbound.delivery_status, "accepted_by_transport");
+    assert.equal(inbound.delivery_status, "fetched_by_agent");
     assert.ok(inbound.sensitivity_labels.includes("external:mcp:hail-hub-dot"));
+
+    // DIFC：讀過外部 taint 訊息的 session，未加 override 不得外流至未授權目標
+    const blocked = await dispatchMessage(store, harnessRegistry, localPi, {
+      to: "cloudhub/cloud-node",
+      text: "tainted exfil attempt",
+      expectsReply: false,
+    });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.reason, "ifc_flow_blocked");
 
     // 本機未 taint 的 Agent 回覆 → 經 mcp relay room_send 回 Hub → Dot 以 events poll 取回
     const replyRes = await dispatchMessage(store, harnessRegistry, localAgy, {

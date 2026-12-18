@@ -54,11 +54,16 @@ history:
   不再產生新的回覆鏈。
 - 回覆若未帶 `hop_count`，Hub 依 parent 遞增；不可低報。
 
-### 離線補收
+### 離線補收與 checkpoint 語意
 
 - Dot 可持久化上一次處理完成的 `cursor`（`c<seq>`）；重連後以 `events/poll { cursor, to }` 補收 backlog。
 - `to` 過濾採前綴比對：`to=dot-bot` 會匹配 `dot-bot` 與 `dot-bot/*`。
 - poll 只回傳 `cursor` 大於指定值的事件；重複 poll 同一 cursor 不會重送。
+- **checkpoint（最後已處理 cursor）與 raw poll 頁面 cursor 分離**：參考客戶端 `receiveOnce`（以及 `openStream`）
+  在每個事件的 `room_fetch`／`room_ack`／handler **成功後**才提交該事件的 cursor；若 fetch／ack／handler 失敗，
+  checkpoint 停留在失敗事件之前，重試可重播該事件（不會被略過）。`onBell` 明確回 `false`／`"skip"` 視為
+  刻意略過並提交該事件 checkpoint。低階 `poll()` 只推進內部 `readCursor`，不自動改 checkpoint；
+  呼叫端需以回傳事件 cursor 自行提交處理進度。
 
 ## 4. 操作指南（Dot 端設定步驟）
 

@@ -157,30 +157,34 @@ export function createHubTasksClient({
       };
       if (hopCount !== null && hopCount !== undefined) payload.hop_count = hopCount;
       if (maxHops !== null && maxHops !== undefined) payload.max_hops = maxHops;
-      if (!payload.to) throw new HubTasksError("reply requires task.from_name (target) or explicit to");
+      if (!payload.to) throw new HubTasksError("reply requires explicit 'to' (Hub tasks do not carry from_name)");
       return toolCall("room_send", payload);
     },
-    /** 找出下一個可認領的 task（pending > in_progress），依建立時間排序。 */
-    async claimNext({ includeInProgress = true } = {}) {
-      const pending = await client.list({ status: "pending" });
-      if (pending.length > 0) return pending[0];
-      if (includeInProgress) {
-        const running = await client.list({ status: "in_progress" });
-        if (running.length > 0) return running[0];
-      }
-      return null;
+    /** 原子認領指定 task（僅 pending → in_progress 會成功；回 { claimed, task }）。 */
+    async claim(taskId) {
+      const res = await call("io.modelcontextprotocol/tasks/claim", { task_id: taskId });
+      return { claimed: Boolean(res?.claimed), task: res?.task ?? null };
     },
     /**
-     * Duet 續接迴圈：反覆認領 task → 取件 → onTask → 標記完成 → 續掛下一輪。
+     * 原子認領下一個可處理的 pending task（Hub 端以交易條件更新 pending→in_progress）。
+     * 不再列出 in_progress（defer 的 task 不會被同一 runner 重吃，也不會被其他 runner 重複消費）。
+     */
+    async claimNext({ to: claimTo = to } = {}) {
+      const params = {};
+      if (claimTo) params.to = claimTo;
+      const res = await call("io.modelcontextprotocol/tasks/claim", params);
+      return res?.claimed ? res.task : null;
+    },
+    /**
+     * Duet 續接迴圈：反覆原子認領 task → 取件 → onTask → 標記完成 → 續掛下一輪。
      * onTask({ task, message, client }) 可回傳：
      *   - `{ text?, result?, status? }`：預設把 task 標 completed，result 為 result ?? { text, ... }；
      *   - status 可指定 failed/canceled/timeout。
-     * 若回傳 `{ defer: true }` 則保留 pending/in_progress，不自動完成。
+     * 若回傳 `{ defer: true }` 則保留 in_progress（不自動完成）；因 claim 僅取 pending，下一輪不會立刻重吃。
      */
     async runLoop({
       onTask,
       maxIterations = Infinity,
-      waitTimeoutMs = 25000,
       idleDelayMs = 250,
       ack = true,
       signal = null,
@@ -199,18 +203,18 @@ export function createHubTasksClient({
         }
         const taskId = task.task_id;
         let message = null;
-        if (task.message_id) message = await client.fetchMessage(task.message_id);
-        // 認領後標 in_progress（避免重複消費；失敗時還原為 pending 由外層重試）
-        await client.update(taskId, { status: "in_progress", result: task.result ?? null });
         let outcome;
         try {
+          if (task.message_id) message = await client.fetchMessage(task.message_id);
           outcome = typeof onTask === "function" ? await onTask({ task, message, client }) : {};
         } catch (error) {
           outcome = { status: "failed", result: { error: error?.message || String(error) } };
         }
         if (outcome?.defer === true) {
+          // 已由 claim 標 in_progress；保留不完成，下一輪 claimNext 只取 pending，不會重吃同一 task。
           processed.push({ task_id: taskId, status: "in_progress", deferred: true });
           iterations += 1;
+          if (Number.isFinite(maxIterations) && processed.length >= maxIterations) break;
           continue;
         }
         const status = outcome?.status ? String(outcome.status) : "completed";

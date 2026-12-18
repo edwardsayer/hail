@@ -65,7 +65,9 @@ export function createHubEventsClient({
   const baseUrl = String(url || "").replace(/\/+$/, "");
   if (!baseUrl) throw new Error("createHubEventsClient requires url");
   let rpcId = 1;
-  let currentCursor = String(cursor || "");
+  // checkpointCursor：最後已成功處理（可安全重播起點）的 cursor；readCursor：raw poll 的頁面續傳 cursor。
+  let checkpointCursor = String(cursor || "");
+  let readCursor = String(cursor || "");
   let subscriptionId = "";
   const authHeaders = resolveHubAuthHeaders(token);
 
@@ -101,11 +103,16 @@ export function createHubEventsClient({
     to,
     profile,
     get cursor() {
-      return currentCursor;
+      return checkpointCursor;
+    },
+    get readCursor() {
+      return readCursor;
     },
     setCursor(next) {
-      currentCursor = String(next ?? "");
-      return currentCursor;
+      const value = String(next ?? "");
+      checkpointCursor = value;
+      readCursor = value;
+      return checkpointCursor;
     },
     get subscriptionId() {
       return subscriptionId;
@@ -117,7 +124,7 @@ export function createHubEventsClient({
     async toolsList() {
       return call("tools/list", {});
     },
-    async subscribe({ to: subTo = to, cursor: subCursor = currentCursor } = {}) {
+    async subscribe({ to: subTo = to, cursor: subCursor = checkpointCursor } = {}) {
       const sub = await call("io.modelcontextprotocol/events/subscribe", { to: subTo, cursor: subCursor });
       if (sub?.subscription_id) subscriptionId = sub.subscription_id;
       return sub;
@@ -127,18 +134,23 @@ export function createHubEventsClient({
       if (id === subscriptionId) subscriptionId = "";
       return res;
     },
-    async poll({ limit = 50, to: pollTo = to, cursor: pollCursor = currentCursor, subscriptionId: subId = "" } = {}) {
+    /**
+     * 低階 raw poll（不自動提交 checkpoint）：以 readCursor 逐頁續傳，回傳頁面結果。
+     * 呼叫端若要「處理完成才推進」，請用 `receiveOnce` 或自行以事件 cursor 更新 checkpoint。
+     */
+    async poll({ limit = 50, to: pollTo = to, cursor: pollCursor, subscriptionId: subId = "" } = {}) {
       const params = { limit };
       if (subId || subscriptionId) params.subscription_id = subId || subscriptionId;
       else if (pollTo) params.to = pollTo;
-      if (pollCursor !== undefined && pollCursor !== null && pollCursor !== "") params.cursor = String(pollCursor);
+      const useCursor = pollCursor !== undefined && pollCursor !== null ? String(pollCursor) : readCursor;
+      if (useCursor !== "") params.cursor = useCursor;
       const res = await call("io.modelcontextprotocol/events/poll", params);
       if (res?.cursor !== undefined && res.cursor !== null && String(res.cursor) !== "") {
-        currentCursor = String(res.cursor);
+        readCursor = String(res.cursor);
       }
       return res;
     },
-    async list({ limit = 50, to: listTo = to, cursor: listCursor = currentCursor } = {}) {
+    async list({ limit = 50, to: listTo = to, cursor: listCursor = checkpointCursor } = {}) {
       const params = { limit };
       if (listTo) params.to = listTo;
       if (listCursor) params.cursor = String(listCursor);
@@ -171,10 +183,20 @@ export function createHubEventsClient({
     },
     /**
      * 收到門鈴 → `room_fetch(message_id)` 取原文 → `room_ack(message_id)`。
-     * `onBell` 可回傳 `false` 跳過 fetch/ack（例如只觀察不取件）；否則回傳完整取件結果。
+     * `onBell` 可回傳 `false`/`"skip"` 跳過 fetch/ack（明確略過，仍提交該事件 checkpoint）。
+     * 逐筆事件成功處理後才提交 checkpoint；fetch/ack/handler 抛錯時 checkpoint 不前進，重試可重播。
      */
     async receiveOnce({ limit = 50, onBell = null, autoFetch = true, autoAck = true } = {}) {
-      const polled = await client.poll({ limit });
+      const params = { limit };
+      if (subscriptionId) params.subscription_id = subscriptionId;
+      else if (to) params.to = to;
+      if (checkpointCursor !== "") params.cursor = checkpointCursor;
+      const polled = await call("io.modelcontextprotocol/events/poll", params);
+      const commitCheckpoint = (next) => {
+        if (!next) return;
+        checkpointCursor = String(next);
+        readCursor = checkpointCursor;
+      };
       const deliveries = [];
       for (const evt of polled?.events || []) {
         if (evt?.event !== "message" || !evt.message) continue;
@@ -185,11 +207,13 @@ export function createHubEventsClient({
           if (decision === false || decision === "skip") proceed = false;
         }
         if (!proceed) {
-          deliveries.push({ cursor: evt.cursor, pointer: bell, fetched: null, acked: false });
+          commitCheckpoint(evt.cursor);
+          deliveries.push({ cursor: evt.cursor, pointer: bell, fetched: null, acked: false, skipped: true });
           continue;
         }
         const fetched = autoFetch ? await client.fetchMessage(evt.message.message_id) : evt.message;
         const acked = autoAck ? await client.ackMessage(evt.message.message_id) : null;
+        commitCheckpoint(evt.cursor);
         deliveries.push({
           cursor: evt.cursor,
           pointer: bell,
@@ -198,7 +222,7 @@ export function createHubEventsClient({
           acked: Boolean(autoAck),
         });
       }
-      return { cursor: polled?.cursor ?? currentCursor, hasMore: Boolean(polled?.hasMore), deliveries };
+      return { cursor: checkpointCursor, hasMore: Boolean(polled?.hasMore), deliveries };
     },
     /**
      * 長等待 NDJSON stream（`io.modelcontextprotocol/events/stream`）。
@@ -209,7 +233,7 @@ export function createHubEventsClient({
         jsonrpc: "2.0",
         id: rpcId++,
         method: "io.modelcontextprotocol/events/stream",
-        params: { to, cursor: currentCursor, ...params },
+        params: { to, cursor: checkpointCursor, ...params },
       };
       const res = await fetchImpl(`${baseUrl}/mcp`, {
         method: "POST",
@@ -240,8 +264,12 @@ export function createHubEventsClient({
           } catch {
             continue;
           }
-          if (evt?.event === "message" && evt.cursor) currentCursor = String(evt.cursor);
           if (typeof onEvent === "function") await onEvent(evt);
+          // 事件成功處理後才提交 checkpoint（handler 抛錯時不前進，可重連重播）
+          if (evt?.event === "message" && evt.cursor) {
+            checkpointCursor = String(evt.cursor);
+            readCursor = checkpointCursor;
+          }
         }
       }
     },

@@ -16,6 +16,9 @@ history:
 - `task` 欄位：`task_id`、`ask_id`、`message_id`、`to_name`、`status`、`result`、`created_at`、`updated_at`、`expires_at`。
 - 合法 `status`：`pending` → `in_progress` → `completed` ／ `failed` ／ `canceled` ／ `timeout`（terminal 為後四者）。
   - 其他值由 `tasks/update` 以 JSON-RPC `-32602` 拒絕。
+  - **狀態轉換限制**：`pending` 可轉 `in_progress` 或任一 terminal；`in_progress` 可轉任一 terminal（不可回到 `pending`）；
+    terminal 僅允許冪等的同狀態更新（可更新 `result`），**不得重新開啟**為 `pending`／`in_progress`
+    （違反回 `-32602` `invalid_status_transition`）。
 - 回覆訊息（`room_send` 帶 `reply_to_id` / `ask_id`）送達時，Hub 自動把對應 task 標為 `completed`，
   `result` 記錄回覆的 `message_id`、`text`、`hop_count`、`reply_to_id` 等。
 
@@ -25,21 +28,24 @@ history:
 |---|---|
 | `io.modelcontextprotocol/tasks/get` | 取得單一 task（`task_id`） |
 | `io.modelcontextprotocol/tasks/list` | 列出 tasks（可帶 `status`） |
-| `io.modelcontextprotocol/tasks/update` | 更新 `status` / `result`（status 需合法） |
+| `io.modelcontextprotocol/tasks/claim` | 原子認領：指定 `task_id` 或帶 `to`（前綴）認領下一個 `pending` task → `in_progress`；回 `{ok, claimed, task}`。以 `BEGIN IMMEDIATE` + 條件式 UPDATE 確保同一 task 只被一個 runner 認領（`in_progress` 不會被重認領） |
+| `io.modelcontextprotocol/tasks/update` | 更新 `status` / `result`（status 與轉換需合法；terminal 不可重開） |
 | `io.modelcontextprotocol/tasks/wait` | 長等待直到 terminal 或 `timeout_ms`（上限 60000ms，預設 25000ms；`poll_ms` 預設 50ms），回 `{ok, task, timed_out, waited_ms}` |
 
 ## 3. Duet 狀態機與續掛迴圈
 
 1. 本機 `hail ask <hub>/duet "..."` → Hub 寫入訊息（`queued_at_relay`）並建 `task-<ask_id>` pending。
 2. Duet 端：
-   - 以 `tasks/list {status:"pending"}` 認領，或對已知 task 呼叫 `tasks/wait`（長等待）；
-   - 認領後可先 `tasks/update {status:"in_progress"}`（避免重複消費）；
+   - 以 `tasks/claim {to}` **原子認領**下一個 pending task（回傳即為 `in_progress`；多 runner 併發只有一個成功），
+     或對已知 task 呼叫 `tasks/wait`（長等待）；
    - `room_fetch(message_id)` 取原文 → 處理 → `room_ack(message_id)`；
    - `tasks/update {status:"completed", result:{...}}`（或 `failed`/`canceled`/`timeout`）；
    - 回覆以 `room_send`（帶 `reply_to_id` + `ask_id`）送出，Hub 會自動補完 task 結果；
-   - **續掛**：完成後立即回到等待下一輪（`tasks/list pending` 或下一輪 `tasks/wait`）。
-3. 同一 task 完成後為 terminal，不會再次被認領（重複 `runLoop` 不回傳已處理 task）。
-4. 冪等：以 `message_id` 去重；`tasks/update` 對 terminal task 可重複寫入相同結果，但不會重新觸發喚醒。
+   - **續掛**：完成後立即回到等待下一輪（再次 `tasks/claim` 或 `tasks/wait`）。
+3. `runLoop` 的 `defer`：`onTask` 回 `{defer:true}` 時 task 保留 `in_progress`；因 `claim` 只取 `pending`，
+   同一 loop／其他 runner 都不會立刻重吃該 task。
+4. 同一 task 完成後為 terminal，不會再次被認領（`claim` 僅取 `pending`；`tasks/update` 不得重開 terminal）。
+5. 冪等：以 `message_id` 去重；`tasks/update` 對 terminal task 可重複寫入同狀態結果，但不會重新觸發喚醒。
 
 ## 4. 本機 `mcp2cli watch --task` 完成回呼橋接
 
@@ -54,8 +60,9 @@ history:
     並喚醒本地目標；重複呼叫回 `duplicate: true` 不重複喚醒。
   - `watchTaskAndWakeLocal({ machineName, taskId, ... })`：watch + bridge 一體入口。
   - 安全：訊息來自外部（sender `harness=remote`、taint `external:mcp:<hub>`；內容標記
-    `external:mcp:<hub>`，非本機未 taint 目標不得外流）；`hop_count` 取自 task result（預設 1），
-    達 `max_hops` 時由 `applyLoopGuard` 強制 `expects_reply=false`。
+    `external:mcp:<hub>`，非本機未 taint 目標不得外流）；`hop_count` 取 task result 值但**不得低於本機 parent 的
+    `hop_count + 1`**（parent 依 `result.reply_to_id`／`task.message_id`／`task.ask_id` 解析本地紀錄；
+    外部較小的值被忽略，防 Loop Guard 計數被重置），達 `max_hops` 時由 `applyLoopGuard` 強制 `expects_reply=false`。
 
 ## 5. 逾時、重試與 Loop Guard
 

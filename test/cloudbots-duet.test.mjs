@@ -125,6 +125,17 @@ test("Duet MCP Tasks: long wait, timeout, task loop continuation, duplicate dedu
     assert.equal(matchesTaskTarget(pending[0], "other-bot"), false);
     assert.equal((await duet.list({ status: "pending", to: "other-bot" })).length, 0);
 
+    // 原子認領：pending → in_progress 只有一個 runner 成功；第二個 runner / 指定 claim 都拿不到
+    const claimedFirst = await duet.claimNext();
+    assert.ok(claimedFirst);
+    assert.equal(claimedFirst.task_id, "task-ask-duet-1");
+    assert.equal(claimedFirst.status, "in_progress");
+    const duetOther = createHubTasksClient({ url: hub.url, to: "duet-bot" });
+    assert.equal(await duetOther.claimNext(), null);
+    const claimById = await duetOther.claim("task-ask-duet-1");
+    assert.equal(claimById.claimed, false);
+    assert.equal(claimById.task.status, "in_progress");
+
     // 長等待：task 在另一路更新為 completed → tasks/wait 立即返回 timed_out=false
     const waitPromise = duet.wait("task-ask-duet-1", { timeoutMs: 5000, pollMs: 20 });
     await new Promise((r) => setTimeout(r, 80));
@@ -147,6 +158,17 @@ test("Duet MCP Tasks: long wait, timeout, task loop continuation, duplicate dedu
     assert.equal(markedTimeout.status, "timeout");
     assert.equal(markedTimeout.result.reason, "ttl");
     await assert.rejects(() => duet.update("task-ask-duet-timeout", { status: "bogus" }), (e) => e instanceof HubTasksError);
+    // terminal task 不可重新開啟（completed/failed/canceled/timeout 僅允許冪等同狀態更新）
+    await assert.rejects(
+      () => duet.update("task-ask-duet-timeout", { status: "pending" }),
+      (e) => e instanceof HubTasksError
+    );
+    const reopenError = await hubRpc(hub.url, "io.modelcontextprotocol/tasks/update", {
+      task_id: "task-ask-duet-timeout",
+      status: "in_progress",
+    }).catch((e) => e);
+    assert.ok(reopenError instanceof Error);
+    assert.equal(reopenError.rpc.data.code, "invalid_status_transition");
 
     // 續接迴圈：認領 pending task → room_fetch 取原文 → onTask → completed + room_ack
     const ask2 = await askViaHub(hub.url, { to: "duet-bot", askId: "ask-duet-2", text: "batch job for duet" });
@@ -177,6 +199,23 @@ test("Duet MCP Tasks: long wait, timeout, task loop continuation, duplicate dedu
     // 已處理完成的 task 不會被重複消費
     const secondLoop = await duet.runLoop({ maxIterations: 1, idleDelayMs: 10, onTask: async () => ({ defer: true }) });
     assert.equal(secondLoop.processed.length, 0);
+
+    // defer：保留 in_progress，同一 loop 不重吃、其他 runner 也不得再認領
+    await askViaHub(hub.url, { to: "duet-bot", askId: "ask-duet-defer", text: "defer job" });
+    let deferCalls = 0;
+    const deferLoop = await duet.runLoop({
+      maxIterations: 2,
+      idleDelayMs: 10,
+      onTask: async () => {
+        deferCalls += 1;
+        return { defer: true };
+      },
+    });
+    assert.equal(deferCalls, 1, "deferred task must not be re-claimed in the same loop");
+    assert.equal(deferLoop.processed.length, 1);
+    assert.equal(deferLoop.processed[0].deferred, true);
+    assert.equal((await duet.get("task-ask-duet-defer")).status, "in_progress");
+    assert.equal(await duet.claimNext(), null);
 
     // reply 路徑：room_send 帶 reply_to_id + ask_id → task 自動 completed，hop_count 遞增
     await askViaHub(hub.url, { to: "duet-bot", askId: "ask-duet-3", text: "needs room_send reply", maxHops: 4 });
@@ -337,6 +376,50 @@ test("Duet watch --task bridge wakes local session with pointer envelope, taint 
     assert.equal(msg2.max_hops, 5);
     assert.equal(msg2.expects_reply, false);
     assert.equal(msg2.hop_count, msg2.max_hops);
+
+    // 外部 task result 不得降低 hop_count（以本機 parent.hop_count+1 為下限）
+    const localClaude = { session_id: "local-claude-1", name: "claude-worker", harness: "claude-code", cwd: "/app" };
+    const localDuet = { session_id: "local-duet-1", name: "duet-bot", harness: "pi", cwd: "/app" };
+    registerAgent(store, localClaude, { status: "idle" });
+    registerAgent(store, localDuet, { status: "idle" });
+    // 本地先留下原始 ask（hop_count=3、ask_id 相同），模擬本機經 Hub 派給 Duet 的真實 parent 紀錄
+    const localAsk3 = await dispatchMessage(store, harnessRegistry, localClaude, {
+      to: "duet-bot",
+      text: "hop floor job",
+      expectsReply: true,
+      askId: "ask-duet-watch-3",
+      hopCount: 3,
+      maxHops: 5,
+    });
+    assert.equal(localAsk3.ok, true, `local parent ask failed: ${JSON.stringify(localAsk3)}`);
+    const ask3 = await askViaHub(hub.url, {
+      to: "duet-bot",
+      from: "laptop/claude-worker",
+      askId: "ask-duet-watch-3",
+      text: "hop floor job",
+      hopCount: 3,
+      maxHops: 5,
+    });
+    const completed3 = await hubRpc(hub.url, "io.modelcontextprotocol/tasks/update", {
+      task_id: "task-ask-duet-watch-3",
+      status: "completed",
+      result: { text: "lower hop attempt", hop_count: 1, reply_to_id: ask3.message_id },
+    });
+    const bridged3 = await bridgeDuetTaskCompletion({
+      store,
+      registry: harnessRegistry,
+      task: completed3.task,
+      hub: "hail-hub-duet",
+      to: "claude-worker",
+      maxHops: 5,
+    });
+    assert.equal(bridged3.ok, true);
+    const inbox3 = drainInbox(store, localClaude);
+    const msg3 = inbox3.find((m) => m.message_id === "duet-task-ask-duet-watch-3");
+    assert.ok(msg3);
+    assert.equal(msg3.hop_count, 4);
+    assert.equal(msg3.max_hops, 5);
+    assert.equal(msg3.expects_reply, false);
 
     // 非 completed task 不觸發喚醒
     const skipped = await bridgeDuetTaskCompletion({

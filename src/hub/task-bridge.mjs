@@ -66,13 +66,26 @@ export async function bridgeDuetTaskCompletion({
     taint_labels: [taint],
   };
   const bodyText = text || result.text || `[duet task ${task.task_id}] completed`;
-  const hopCount = Number.isFinite(Number(result.hop_count)) && Number(result.hop_count) > 0 ? Number(result.hop_count) : 1;
+  const replyToId = result.reply_to_id ?? task.message_id ?? null;
+  // 本機 parent 可能以本地 message_id 或 ask_id 入庫（Hub message_id 與本地 id 不同）；
+  // 依序以 reply_to_id / task.message_id / task.ask_id 解析本地 parent，作為 hop 下限依據。
+  let parent = null;
+  for (const ref of [result.reply_to_id, task.message_id, task.ask_id]) {
+    if (!ref) continue;
+    parent = getMessage(store.db, ref);
+    if (parent) break;
+  }
+  const externalHop =
+    Number.isFinite(Number(result.hop_count)) && Number(result.hop_count) > 0 ? Number(result.hop_count) : null;
+  // 外部 task result 不得降低 parent 的 hop：以本機 parent.hop_count+1 作為下限（防 Loop Guard 被重置）
+  let hopCount = externalHop ?? 1;
+  if (parent) hopCount = Math.max(hopCount, (Number(parent.hop_count) || 1) + 1);
   const res = await dispatchMessage(store, registry, sender, {
     to,
     text: bodyText,
     expectsReply: false,
     askId: task.ask_id ?? null,
-    replyToId: result.reply_to_id ?? task.message_id ?? null,
+    replyToId,
     hopCount,
     maxHops,
     room,
