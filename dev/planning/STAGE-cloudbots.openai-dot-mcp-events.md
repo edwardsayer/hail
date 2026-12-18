@@ -16,14 +16,15 @@ depends_on:
 history:
   - "2026-12-17: 依使用者需求與 cloud-relay 提案 §1.1/§2.1 立案 OpenAI Dot 介接 stage"
   - "2026-12-18: 使用者授權啟動（todo→doing），完成 R1 實作：hub MCP token 認證邊界、events-client 參考實作、Dot 端到端測試與 dot 規格"
+  - "2026-12-18: 獨立盲審 R2 FAIL（P1-1 cursor 提前推進）；R3 修正並補測後複審 PASS（commit e9e424d）"
 ---
 # Stage: cloudbots.openai-dot-mcp-events — OpenAI Dot 介接（Remote MCP `MCP Events` 與 Fetch-by-ID）
 
 ## 1. 現況摘要
 - 進度：完成 4；移交 0
-- 當前焦點：R1 完成（hub `mcpToken` 認證邊界、`src/hub/events-client.mjs`、`dev/specs/cloudbots.dot.md`、`test/cloudbots-dot.test.mjs`）
-- 阻塞：無
-- 下一步：全量測試驗證後送盲審，達可合併條件再申請 master slot
+- 當前焦點：R3 獨立複審 PASS（P1-1 cursor checkpoint 與 P2-1 taint 外流測試已關閉；commit `e9e424d`）
+- 阻塞：無（等待 hail-main 核配 master 合併時段）
+- 下一步：與 duet/muse 一併申請 master 合併時段後整合、finalize 歸檔
 - 最後更新：2026-12-18
 
 ## 2. 目標與範圍
@@ -60,5 +61,34 @@ history:
 - Spec：已同步（新增 dev/specs/cloudbots.dot.md）
 - 續接：無
 - 下一步：全量測試後盲審
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R2（2026-12-18）：獨立盲審 FAIL（cursor 提前推進、缺 taint 外流測試）
+- 授權依據：依 hail-main 協調指令（msg_caf77d0948b6）暫緩 master 時段，於 worktree 派發 author != reviewer 之獨立 reviewer subagent 盲審產品 commit `72563ac`（相對基線 `72eba4b`）。
+- 做了什麼：獨立 reviewer 判 FAIL：P1-1 `src/hub/events-client.mjs` 的 `poll()`／`receiveOnce()`／`openStream()` 在事件 fetch/ack/handler 處理完成前即推進 cursor，失敗重試會永久略過未處理事件；P2-1 `test/cloudbots-dot.test.mjs` 未驗證 tainted session 送往未授權目標被 `ifc_flow_blocked` 拒絕。
+- 回合結果：docs
+- 審查：FAIL｜report: tests/cloudbots/cloudbots.openai-dot-mcp-events-R2/review.md
+- 回合出口：continue
+- 證據：report: tests/cloudbots/cloudbots.openai-dot-mcp-events-R2/review.md（R2 獨立盲審 FAIL，P1-1／P2-1）
+- Spec：無影響
+- 續接：R2 findings 由 R3 修正（commit `e9e424d`）並送獨立複審。
+- 下一步：修正 P1-1/P2-1 後送 R3 複審
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R3（2026-12-18）：修正 cursor checkpoint 與 taint 外流測試，獨立複審 PASS
+- 授權依據：依 R2 reviewer findings 修正；工作依 2026-12-17 22:39 使用者授權與 hail-main 盲審協調指令（msg_caf77d0948b6）。
+- 做了什麼：`src/hub/events-client.mjs` 分離 checkpointCursor（最後已處理）與 readCursor（raw poll 續傳），`receiveOnce` 逐筆事件在 fetch/ack 成功後才提交 checkpoint（`onBell` 明確 skip 仍提交），`openStream` 改為 onEvent 成功後提交；`test/cloudbots-dot.test.mjs` 新增 fetch 失敗後 cursor 不前進且重試可重播 2 則事件的測試，及以 markRead 使 localPi 取得 taint 後外流 `cloudhub/cloud-node` 被 `ifc_flow_blocked` 拒絕的測試（P2-1）；同步 `dev/specs/cloudbots.dot.md` checkpoint 語意。R3 獨立 reviewer focused 複審判 PASS，無新 P0/P1。
+- 回合結果：product
+- 審查：PASS｜report: tests/cloudbots/cloudbots.openai-dot-mcp-events-R3/review.md
+- 回合出口：continue
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=72563ac head=e9e424d (src/hub/events-client.mjs, test/cloudbots-dot.test.mjs, dev/specs/cloudbots.dot.md)
+- 證據：command: node --test test/cloudbots-dot.test.mjs → PASS (2/2)
+- 證據：command: node --test test/*.test.mjs → PASS (135/135, 20 test files)
+- 證據：report: tests/cloudbots/cloudbots.openai-dot-mcp-events-R3/review.md（R3 PASS）
+- Spec：已同步（dev/specs/cloudbots.dot.md checkpoint 語意）
+- 續接：R2 P1-1／P2-1 已關閉；待與 duet/muse 一併申請 master 合併時段。
+- 下一步：待 duet R3 複審完成後回報 hail-main 申請 master 合併時段
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
