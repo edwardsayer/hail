@@ -125,6 +125,10 @@ test("Duet MCP Tasks: long wait, timeout, task loop continuation, duplicate dedu
     assert.equal(matchesTaskTarget(pending[0], "other-bot"), false);
     assert.equal((await duet.list({ status: "pending", to: "other-bot" })).length, 0);
 
+    // claim 的 to 前綴需跳脫 LIKE 萬用字元：to="%" 不得匹配 duet-bot 的 task
+    const wildcardClient = createHubTasksClient({ url: hub.url, to: "%" });
+    assert.equal(await wildcardClient.claimNext(), null);
+
     // 原子認領：pending → in_progress 只有一個 runner 成功；第二個 runner / 指定 claim 都拿不到
     const claimedFirst = await duet.claimNext();
     assert.ok(claimedFirst);
@@ -150,7 +154,7 @@ test("Duet MCP Tasks: long wait, timeout, task loop continuation, duplicate dedu
     assert.equal(waited.task.result.text, "completed by peer");
 
     // 逾時：無進展時 tasks/wait 回 timed_out=true；可標 timeout，非法 status 被拒
-    await askViaHub(hub.url, { to: "duet-bot", askId: "ask-duet-timeout", text: "will time out" });
+    const askTimeout = await askViaHub(hub.url, { to: "duet-bot", askId: "ask-duet-timeout", text: "will time out" });
     const timedOut = await duet.wait("task-ask-duet-timeout", { timeoutMs: 100, pollMs: 20 });
     assert.equal(timedOut.timed_out, true);
     assert.equal(timedOut.task.status, "pending");
@@ -169,6 +173,41 @@ test("Duet MCP Tasks: long wait, timeout, task loop continuation, duplicate dedu
     }).catch((e) => e);
     assert.ok(reopenError instanceof Error);
     assert.equal(reopenError.rpc.data.code, "invalid_status_transition");
+
+    // 晚到的 room_send 回覆不得把 timeout/failed 的 terminal task 改寫為 completed
+    const lateReply = await hubRpc(hub.url, "tools/call", {
+      name: "room_send",
+      arguments: {
+        to: "laptop/pi-agent",
+        from: "duet-bot",
+        from_machine: "claude-duet",
+        text: "late reply after timeout",
+        reply_to_id: askTimeout.message_id,
+        ask_id: "ask-duet-timeout",
+      },
+    });
+    assert.equal(lateReply.structuredContent.ok, true);
+    const stillTimeout = await duet.get("task-ask-duet-timeout");
+    assert.equal(stillTimeout.status, "timeout");
+    assert.equal(stillTimeout.result.reason, "ttl");
+
+    const askFailed = await askViaHub(hub.url, { to: "duet-bot", askId: "ask-duet-failed", text: "will fail" });
+    const markedFailed = await duet.fail("task-ask-duet-failed", { error: "boom" });
+    assert.equal(markedFailed.status, "failed");
+    await hubRpc(hub.url, "tools/call", {
+      name: "room_send",
+      arguments: {
+        to: "laptop/pi-agent",
+        from: "duet-bot",
+        from_machine: "claude-duet",
+        text: "late reply after failure",
+        reply_to_id: askFailed.message_id,
+        ask_id: "ask-duet-failed",
+      },
+    });
+    const stillFailed = await duet.get("task-ask-duet-failed");
+    assert.equal(stillFailed.status, "failed");
+    assert.equal(stillFailed.result.error, "boom");
 
     // 續接迴圈：認領 pending task → room_fetch 取原文 → onTask → completed + room_ack
     const ask2 = await askViaHub(hub.url, { to: "duet-bot", askId: "ask-duet-2", text: "batch job for duet" });

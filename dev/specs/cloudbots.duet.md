@@ -21,6 +21,9 @@ history:
     （違反回 `-32602` `invalid_status_transition`）。
 - 回覆訊息（`room_send` 帶 `reply_to_id` / `ask_id`）送達時，Hub 自動把對應 task 標為 `completed`，
   `result` 記錄回覆的 `message_id`、`text`、`hop_count`、`reply_to_id` 等。
+  - 自動完成**僅限 `pending`／`in_progress`**；若 task 已為 terminal（`completed`/`failed`/`canceled`/`timeout`），
+    晚到的回覆不會改寫其狀態與 `result`（terminal 不變式）。
+- `tasks/claim` 的 `to` 前綴比對採字面前綴（`LIKE ... ESCAPE '!'`，跳脫 `!`/`%`/`_`），不會把 `_`／`%` 當萬用字元。
 
 ## 2. MCP 方法
 

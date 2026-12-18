@@ -33,6 +33,11 @@ export function formatHubCursor(seq) {
   return `c${Math.max(0, Number(seq) || 0)}`;
 }
 
+/** 跳脫 SQL LIKE 萬用字元（!、%、_），供 target 前綴比對使用（配合 ESCAPE '!'）。 */
+function likePrefixPattern(value) {
+  return `${String(value).replace(/[!%_]/g, (m) => `!${m}`)}/%`;
+}
+
 export function parseHubCursor(cursor) {
   const m = /^c(\d+)$/i.exec(String(cursor ?? ""));
   if (m) return Number(m[1]);
@@ -293,8 +298,8 @@ export function pollHubMessages(db, { cursor = "", to = "", limit = 50, now = Da
   const filters = ["seq > ?"];
   const params = [fromSeq];
   if (to) {
-    filters.push("(to_name = ? OR to_name LIKE ?)");
-    params.push(String(to), `${String(to)}/%`);
+    filters.push("(to_name = ? OR to_name LIKE ? ESCAPE '!')");
+    params.push(String(to), likePrefixPattern(to));
   }
   const rows = db
     .prepare(`SELECT * FROM hub_messages WHERE ${filters.join(" AND ")} ORDER BY seq ASC LIMIT ?`)
@@ -328,8 +333,8 @@ export function listHubMessages(db, { cursor = "", to = "", limit = 50, status =
   const filters = ["seq > ?"];
   const params = [fromSeq];
   if (to) {
-    filters.push("(to_name = ? OR to_name LIKE ?)");
-    params.push(String(to), `${String(to)}/%`);
+    filters.push("(to_name = ? OR to_name LIKE ? ESCAPE '!')");
+    params.push(String(to), likePrefixPattern(to));
   }
   if (status) {
     filters.push("delivery_status = ?");
@@ -524,8 +529,8 @@ export function claimHubTask(db, { taskId = "", to = "", now = Date.now() } = {}
     const filters = ["status = 'pending'"];
     const params = [];
     if (to) {
-      filters.push("(to_name = ? OR to_name LIKE ?)");
-      params.push(String(to), `${String(to)}/%`);
+      filters.push("(to_name = ? OR to_name LIKE ? ESCAPE '!')");
+      params.push(String(to), likePrefixPattern(to));
     }
     const row = db
       .prepare(`SELECT * FROM hub_tasks WHERE ${filters.join(" AND ")} ORDER BY created_at ASC, rowid ASC LIMIT 1`)
@@ -556,7 +561,8 @@ export function completeHubTaskForReply(db, parent, result, { now = Date.now() }
   const taskId = taskIdForAsk(askId);
   const existing = getHubTask(db, taskId);
   if (!existing) return null;
-  if (existing.status === "completed" || existing.status === "canceled") return existing;
+  // 只允許從 pending／in_progress 自動完成；terminal（completed/failed/canceled/timeout）不可被晚到回覆改寫
+  if (existing.status !== "pending" && existing.status !== "in_progress") return existing;
   db.prepare(
     "UPDATE hub_tasks SET status = 'completed', result_json = ?, updated_at = ? WHERE task_id = ?"
   ).run(JSON.stringify(result ?? null), now, taskId);
