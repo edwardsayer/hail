@@ -13,14 +13,22 @@ specs:
 history:
   - "2026-12-17: 依使用者需求與 cloud-relay 提案 §1.1/§5.3 立案 Claude Duet 介接 stage"
   - "2026-12-18: 授權啟動（todo→doing），完成 R1 實作：hub tasks/wait 長等待、tasks-client、task-bridge、Duet 閉環測試與規格"
+  - "2026-12-18: 獨立盲審 R2 FAIL（defer 重吃／非原子認領／terminal 可重開／hop 下限）；R3 修正後複審 FAIL（晚到回覆改寫 terminal、LIKE 未跳脫）；R4 修正完成複審 PASS-with-risk（無新 P0/P1），等待 risk decision 與 master 時段"
+wait_on: user
+wait_scope: stage
+wait_gate_id: risk
+wait_release_condition: user: 接受 Duet R4 PASS-with-risk 殘餘風險清單（由 hail-main 統一呈報一次性拍板放行）
+wait_summary: [Duet R4 PASS-with-risk 殘餘風險接受] R4 focused 複審判 PASS-with-risk、無新 P0/P1；R2 四項 P1 與 R3 P1/P2 均已關閉；殘餘：真實 Claude Duet 未連線（以 mock mcp2cli watch --task 模擬閉環）、reviewer 環境無法自行執行測試（主控已跑指定 6/6 與全量 135/135 PASS）。建議：接受以文件化殘餘結案。
+wait_artifact: tests/cloudbots/cloudbots.claude-duet-mcp-tasks-R4/review.md
+wait_since: 2026-12-18
 ---
 # Stage: cloudbots.claude-duet-mcp-tasks — Claude Duet 介接（`MCP Tasks` 長等待與非同步續接迴圈）
 
 ## 1. 現況摘要
 - 進度：完成 4；移交 0
-- 當前焦點：R1 完成（hub `tasks/wait`／status 驗證、`src/hub/tasks-client.mjs`、`src/hub/task-bridge.mjs`、`watchTaskViaMcp2cli`、`dev/specs/cloudbots.duet.md`、`test/cloudbots-duet.test.mjs`）
-- 阻塞：無
-- 下一步：全量測試驗證後送盲審，達可合併條件再申請 master slot
+- 當前焦點：R4 獨立複審 PASS-with-risk（R2 P1-1..4 與 R3 P1/P2 均關閉；commit `b300c9b`）
+- 阻塞：等待使用者 risk decision（PASS-with-risk；由 hail-main 統一呈報）與 master 合併時段核配
+- 下一步：取得 risk 核准證據後記入 Stage 並與 dot/muse 一併整合 finalize
 - 最後更新：2026-12-18
 
 ## 2. 目標與範圍
@@ -57,5 +65,55 @@ history:
 - Spec：已同步（新增 dev/specs/cloudbots.duet.md）
 - 續接：無
 - 下一步：全量測試後盲審
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R2（2026-12-18）：獨立盲審 FAIL（4 項 P1：defer 重吃、非原子認領、terminal 可重開、bridge hop 可降低）
+- 授權依據：依 hail-main 盲審協調指令（msg_caf77d0948b6）派發 author != reviewer 之獨立 reviewer subagent 盲審產品 commit `ba13e04`（相對 `72563ac`）。
+- 做了什麼：獨立 reviewer 判 FAIL，四項 P1：P1-1 `runLoop` defer 保留 in_progress 而被下一輪 claimNext 重吃；P1-2 `claimNext` 為 list+update 非原子，兩 runner 可同時消費同一 task；P1-3 `tasks/update` 可把 terminal task 改回 pending 重開；P1-4 bridge 直接採信外部 task result 的較低 hop_count 可重置 Loop Guard。另有 residual note：`reply()` 以 task.from_name fallback 與 Hub task 欄位不一致。
+- 回合結果：docs
+- 審查：FAIL｜report: tests/cloudbots/cloudbots.claude-duet-mcp-tasks-R2/review.md
+- 回合出口：continue
+- 證據：report: tests/cloudbots/cloudbots.claude-duet-mcp-tasks-R2/review.md（R2 FAIL P1-1..P1-4）
+- 證據：document: dev/specs/cloudbots.duet.md（R2 對照契約）
+- Spec：無影響
+- 續接：R2 findings 由 R3 修正（commit `e9e424d`）並送獨立複審。
+- 下一步：修正 P1-1..P1-4 後送 R3 複審
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R3（2026-12-18）：修正原子認領／狀態轉換／hop 下限，複審 FAIL（晚到回覆仍可改寫 terminal、LIKE 未跳脫）
+- 授權依據：依 R2 reviewer findings 修正；工作依 2026-12-17 22:39 使用者授權與 hail-main 盲審協調指令（msg_caf77d0948b6）。
+- 做了什麼：`src/hub/store.mjs` 新增 `claimHubTask`（`BEGIN IMMEDIATE` + 條件式 UPDATE，僅 pending→in_progress）；`src/hub/protocol.mjs` 新增 `tasks/claim` 與 `HUB_TASK_TRANSITIONS` 白名單（terminal 僅同狀態冪等更新）；`src/hub/tasks-client.mjs` 改用 atomic claim、`runLoop` defer 保留 in_progress 不重吃、fetch/onTask 失敗標 failed、`reply` 要求 explicit `to`；`src/hub/task-bridge.mjs` 以本機 parent（依 `reply_to_id`／`task.message_id`／`task.ask_id` 解析）的 `hop_count+1` 作為外部 hop 下限；補測試（原子認領、terminal 重開被拒、defer 不重吃、hop floor）與 spec。獨立 R3 reviewer 確認 P1-1／P1-2／P1-4 關閉，但 P1-3 未完整（`completeHubTaskForReply` 仍可把 `failed`/`timeout` task 改為 `completed`），並提出 P2-1（`tasks/claim` 的 `to` 前綴未跳脫 SQL LIKE 萬用字元）。
+- 回合結果：product
+- 審查：FAIL｜report: tests/cloudbots/cloudbots.claude-duet-mcp-tasks-R3/review.md
+- 回合出口：continue
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=ba13e04 head=e9e424d (src/hub/store.mjs, src/hub/protocol.mjs, src/hub/tasks-client.mjs, src/hub/task-bridge.mjs, test/cloudbots-duet.test.mjs, dev/specs/cloudbots.duet.md)
+- 證據：command: node --test test/cloudbots-duet.test.mjs test/cloud-relay-hub.test.mjs → PASS (6/6)
+- 證據：command: node --test test/*.test.mjs → PASS (135/135, 20 test files)
+- 證據：report: tests/cloudbots/cloudbots.claude-duet-mcp-tasks-R3/review.md（R3 FAIL：晚到回覆 terminal、LIKE 跳脫）
+- 證據：document: dev/specs/cloudbots.duet.md（新增 tasks/claim、狀態轉換、hop 下限、defer 語意）
+- Spec：已同步（dev/specs/cloudbots.duet.md）
+- 續接：R3 findings 由 R4 修正（commit `b300c9b`）並送獨立複審。
+- 下一步：修正晚到回覆 terminal 改寫與 LIKE 跳脫後送 R4 複審
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R4（2026-12-18）：terminal 不變式與 LIKE 跳脫修正，獨立複審 PASS-with-risk
+- 授權依據：依 R3 reviewer findings 修正；工作依 2026-12-17 22:39 使用者授權與 hail-main 盲審協調指令（msg_caf77d0948b6）。
+- 做了什麼：`src/hub/store.mjs` 的 `completeHubTaskForReply` 改為僅允許 `pending`/`in_progress` 自動完成（terminal 保留原狀態與 result，晚到 `room_send` 回覆不改寫）；新增 `likePrefixPattern()` 跳脫 `!`/`%`/`_` 並套用 `LIKE ? ESCAPE '!'` 於 `claimHubTask`／`pollHubMessages`／`listHubMessages`；`test/cloudbots-duet.test.mjs` 補 `to: "%"` claim 不匹配與 timeout/failed 晚到回覆不改寫測試；`dev/specs/cloudbots.duet.md` 補自動完成範圍、terminal 不變式與字面前綴。R4 獨立 reviewer 判 PASS-with-risk、無新 P0/P1；殘餘為其環境無法自行執行測試（主控已執行 `cloudbots-duet`＋`cloud-relay-hub` 6/6 PASS、全量 135/135 PASS）與真實 Claude Duet 未連線。
+- 回合結果：product
+- 審查：PASS-with-risk｜report: tests/cloudbots/cloudbots.claude-duet-mcp-tasks-R4/review.md
+- 解除條件：user: 接受 Duet R4 PASS-with-risk 殘餘風險清單（由 hail-main 統一呈報一次性拍板放行）
+- 回合出口：external_blocker
+- 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots base=e9e424d head=b300c9b (src/hub/store.mjs, test/cloudbots-duet.test.mjs, dev/specs/cloudbots.duet.md)
+- 證據：command: node --test test/cloudbots-duet.test.mjs test/cloud-relay-hub.test.mjs → PASS (6/6)
+- 證據：command: node --test test/*.test.mjs → PASS (135/135, 20 test files)
+- 證據：report: tests/cloudbots/cloudbots.claude-duet-mcp-tasks-R4/review.md（R4 PASS-with-risk，無新 P0/P1）
+- 證據：document: dev/specs/cloudbots.duet.md（自動完成僅限 pending/in_progress、terminal 不變式、claim 字面前綴跳脫）
+- 證據：blocker: R4 判 PASS-with-risk 且無新 P0/P1；尚缺使用者 risk 核准證據（wait_on=user, gate=risk）
+- Spec：已同步（dev/specs/cloudbots.duet.md）
+- 續接：R3 P1-1 與 P2-1 已關閉；待 risk decision 與 master 時段核配。
+- 下一步：等待使用者 risk decision 與 hail-main master 合併時段核配
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
