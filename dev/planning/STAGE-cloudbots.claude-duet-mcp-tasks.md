@@ -45,15 +45,16 @@ history:
 - Duet 可透過 `MCP Tasks` 穩定接收本機 `hail` 派發訊息並回傳結果喚醒本機 Agent，無重複消費或遺失任務。
 - 相關單元與模擬閉環測試全數通過。
 
-### R1（2026-12-18）：Duet MCP Tasks 長等待、續接迴圈與 watch --task 回呼橋接
+### R1（2026-12-18）：Duet MCP Tasks tasks/wait 長輪詢、續接迴圈與 watch --task 回呼橋接
 - 授權依據：2026-12-17 22:39 使用者授權接續 `cloudbots` 後三項 stages（hail-main 傳達）；本 stage 為第二項，授權至 `local_integration`。
-- 做了什麼：`src/hub/protocol.mjs` 新增 `tasks/wait` 長等待與 `tasks/update` status 驗證；新增 `src/hub/tasks-client.mjs`（Duet 參考客戶端：get/list/update/complete/fail/cancel/timeout/wait/reply/claimNext/runLoop 續掛迴圈）；`src/adapters/transport/mcp.mjs` 新增 `watchTaskViaMcp2cli`（`mcp2cli watch --task --limit 1` 契約）；新增 `src/hub/task-bridge.mjs`（完成回呼以 Pointer Envelope + DIFC taint 冪等喚醒本地 session）；新增 `dev/specs/cloudbots.duet.md` 與 `test/cloudbots-duet.test.mjs`（長等待／逾時／續接迴圈／重複消費防護／reply 自動 completed／Loop Guard／watch --task mock 閉環與去重）。
+- 做了什麼：`src/hub/protocol.mjs` 新增 `tasks/wait` tasks/wait 長輪詢與 `tasks/update` status 驗證；新增 `src/hub/tasks-client.mjs`（Duet 參考客戶端：get/list/update/complete/fail/cancel/timeout/wait/reply/claimNext/runLoop 續掛迴圈）；`src/adapters/transport/mcp.mjs` 新增 `watchTaskViaMcp2cli`（`mcp2cli watch --task --limit 1` 契約）；新增 `src/hub/task-bridge.mjs`（完成回呼以 Pointer Envelope + DIFC taint 冪等喚醒本地 session）；新增 `dev/specs/cloudbots.duet.md` 與 `test/cloudbots-duet.test.mjs`（tasks/wait 長輪詢／逾時／續接迴圈／重複消費防護／reply 自動 completed／Loop Guard／watch --task mock 閉環與去重）。
 - 回合結果：product
-- 審查：待審
+- 審查：PASS｜report: tests/cloudbots/cloudbots.claude-duet-mcp-tasks-R1/review.md
 - 回合出口：continue
 - 證據：diff: repo=D:\GitDev\hail-wt-cloudbots branch=feat/cloudbots (src/hub/protocol.mjs, src/hub/tasks-client.mjs, src/hub/task-bridge.mjs, src/adapters/transport/mcp.mjs, dev/specs/cloudbots.duet.md, test/cloudbots-duet.test.mjs)
+- 證據：report: tests/cloudbots/cloudbots.claude-duet-mcp-tasks-R1/review.md（R1 PASS）
 - 證據：command: node --test test/cloudbots-duet.test.mjs → PASS (2/2)
-- Spec：新增 dev/specs/cloudbots.duet.md
+- Spec：已同步（新增 dev/specs/cloudbots.duet.md）
 - 續接：無
 - 下一步：全量測試後盲審
 <!-- track-next:1 -->

@@ -8,6 +8,7 @@ specs:
 history:
   - "2026-12-17: 依使用者規劃建立 cloudbots 軌，切分 Webhook Bot、OpenAI Dot、Claude Duet 與 Muse Bot 介接路線"
   - "2026-12-18: cloudbots.webhook-adapter 完成並歸檔（merge 977d3ea；master 5276175 整合後 129/129 通過）"
+  - "2026-12-18: 依 2026-12-17 22:39 使用者授權，cloudbots.openai-dot-mcp-events / claude-duet-mcp-tasks / muse-bot-bridge 轉 doing，R1 實作與測試完成（worktree feat/cloudbots，全量 135/135），待審查與申請 master 合併時段"
 ---
 # Track: cloudbots — 雲端／外部 Bot 介接（Webhook、Muse、OpenAI Dot、Claude Duet）
 
@@ -26,9 +27,9 @@ history:
 | stage | 說明 |
 |---|---|
 | `cloudbots.webhook-adapter` | （2026-12-18 已完成並歸檔，merge `977d3ea`）出站 `webhook` Harness Adapter（HTTP POST / HMAC 簽章 / callback 路由 / PoC-1；rate cap、DIFC taint） |
-| `cloudbots.openai-dot-mcp-events` | OpenAI Dot 介接（Remote MCP `2026-07-28` `MCP Events` 訂閱 + Fetch-by-ID） |
-| `cloudbots.claude-duet-mcp-tasks` | Claude Duet 介接（`MCP Tasks` 長等待與非同步續接迴圈） |
-| `cloudbots.muse-bot-bridge` | Muse Bot 介接（外層輪詢喚醒／Webhook 雙模橋接與頻率防護） |
+| `cloudbots.openai-dot-mcp-events` | （doing，R1 完成待審）OpenAI Dot 介接（Remote MCP `2026-07-28` `MCP Events` 訂閱 + Fetch-by-ID；`src/hub/events-client.mjs`、`dev/specs/cloudbots.dot.md`） |
+| `cloudbots.claude-duet-mcp-tasks` | （doing，R1 完成待審）Claude Duet 介接（`MCP Tasks` 長等待與非同步續接迴圈；`tasks/wait`、`src/hub/tasks-client.mjs`、`src/hub/task-bridge.mjs`、`dev/specs/cloudbots.duet.md`） |
+| `cloudbots.muse-bot-bridge` | （doing，R1 完成待審）Muse Bot 介接（外層零推論輪詢喚醒／Webhook 雙模橋接與頻率防護；`src/hub/muse-bridge.mjs`、`hail muse check|pull`、`dev/specs/cloudbots.muse.md`） |
 
 ## 限制
 - 所有外部雲端 Bot 傳入本機的訊息一律視同不可信／跨信任邊界來源，必須經 Pointer Envelope 門鈴與 `core.security-difc-governance` 規則管控，禁止直接作為未隔離的終端指令注入。
@@ -37,7 +38,7 @@ history:
 
 ## 3. 跨 stage 注意事項
 - **與 `remote` 軌邊界**：`remote` 負責傳輸通道與 Always-on MCP Hub 基礎設施；本軌專注於個別雲端 Bot 協議適配與認證／喚醒生命週期。
-- `cloudbots.webhook-adapter` 已完成並提供共用的 webhook 節點設定／HMAC 簽章／callback 驗簽與 wake-rate cap、DIFC taint 契約；上游 `remote.cloud-relay-hub` 已於 master `5276175` 歸檔，後續 `openai-dot-mcp-events` 等 stage 可沿用。
+- `cloudbots.webhook-adapter` 已完成並提供共用的 webhook 節點設定／HMAC 簽章／callback 驗簽與 wake-rate cap、DIFC taint 契約；上游 `remote.cloud-relay-hub` 已於 master `5276175` 歸檔。後三項 stage 的共用契約：Hub MCP 可選 Bearer `mcpToken` 認證邊界；外部 Hub 訊息進本機一律 Pointer Envelope + `external:mcp:<hub>` DIFC taint；Muse 喚醒限流重用 webhook sliding-window limiter（bucket `muse:<alias>`）；`hop_count` Loop Guard 由 Hub 與本機雙層套用。三項 R1 已於 `feat/cloudbots` 完成，待審查後申請 master 合併時段。
 
 ## 4. 規格與依據
 - [cloud-relay-and-mcp-federation-proposal.md](../specs/proposals/cloud-relay-and-mcp-federation-proposal.md) — 第 1.1、2.1、4.2、5.3 節（Dot / Duet / Grok / Muse 協作模式與 Webhook / MCP Events / Tasks 介接設計）
