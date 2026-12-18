@@ -250,6 +250,40 @@ export function runMcp2cli(machine, subArgs, { input = null, timeoutMs = DEFAULT
   });
 }
 
+/**
+ * `mcp2cli <hub> watch --task <task_id> --limit 1` —— MCP Tasks 完成回呼橋接的傳輸層。
+ *
+ * 契約：mcp2cli 監看指定 Hub task 直到 terminal（completed/failed/canceled/timeout）後行程結束，
+ * stdout 輸出 NDJSON，其中含 `{ event: "task", task: {...} }` 或單行 task JSON；逾時則回
+ * `{ ok: false, status: "timeout" }`。此函式只負責回傳最後一個 task 物件，不直接喚醒本機 session
+ * （喚醒由 `src/hub/task-bridge.mjs` 以 dispatchMessage 冪等寫入完成）。
+ */
+export async function watchTaskViaMcp2cli(machineName, taskId, { explicitHome, timeoutMs = 35000, env = process.env } = {}) {
+  if (!taskId) return { ok: false, status: "invalid", error: "taskId is required", task: null, events: [] };
+  const machine = getMachine(machineName, explicitHome);
+  if (!machine) return { ok: false, status: "unreachable", error: `Unknown machine: ${machineName}`, task: null, events: [] };
+  const res = await runMcp2cli(machine, ["watch", "--task", String(taskId), "--limit", "1"], { timeoutMs, env });
+  if (!res.ok) {
+    return { ok: false, status: res.status, error: res.error, task: null, events: res.events || [] };
+  }
+  let task = null;
+  for (const evt of res.events || []) {
+    if (!evt || typeof evt !== "object") continue;
+    if (evt.task && typeof evt.task === "object") task = evt.task;
+    else if (evt.task_id && evt.status) task = evt;
+  }
+  if (!task) {
+    return {
+      ok: false,
+      status: "error",
+      error: "mcp2cli watch --task returned no task payload",
+      task: null,
+      events: res.events || [],
+    };
+  }
+  return { ok: true, status: "ok", task, events: res.events || [], hub: machine.hub || machine.name };
+}
+
 function resolveMachineFromTarget(target, opts = {}) {
   if (opts.machine) return opts.machine;
   if (target && typeof target === "object" && target.machine) {
