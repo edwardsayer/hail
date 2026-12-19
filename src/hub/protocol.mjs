@@ -2,6 +2,7 @@ import { RpcError } from "./http.mjs";
 import {
   DEFAULT_HUB_TTL_MS,
   ackHubMessage,
+  claimHubTask,
   createHubSubscription,
   deleteHubSubscription,
   fetchHubMessage,
@@ -25,10 +26,30 @@ import {
  *   - Tools：`room_send` / `room_fetch` / `room_ack`（`tools/list` + `tools/call`）
  *   - `io.modelcontextprotocol/events`（SEP-3415）：`list` / `poll` / `stream` / `subscribe` / `unsubscribe`
  *     + `heartbeat`（輕量 Hub 成員心跳）
- *   - `io.modelcontextprotocol/tasks`：`get` / `update` / `list`（ask 建立 pending task、回覆送達 completed）
+ *   - `io.modelcontextprotocol/tasks`：`get` / `claim` / `update` / `list` / `wait`
+ *     （ask 建立 pending task、`claim` 原子認領 pending→in_progress、回覆送達 completed；
+ *      `wait` 為長等待，直到 terminal 或 timeout；status 轉換受白名單限制，terminal 不可重新開啟）
  */
 
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
+export const HUB_TASK_TERMINAL_STATUSES = new Set(["completed", "failed", "canceled", "timeout"]);
+export const HUB_TASK_STATUSES = new Set(["pending", "in_progress", "completed", "failed", "canceled", "timeout"]);
+
+/** 合法 task 狀態轉換：terminal 僅允許冪等同狀態更新（不得重新開啟）。 */
+const HUB_TASK_TRANSITIONS = {
+  pending: new Set(["pending", "in_progress", "completed", "failed", "canceled", "timeout"]),
+  in_progress: new Set(["in_progress", "completed", "failed", "canceled", "timeout"]),
+  completed: new Set(["completed"]),
+  failed: new Set(["failed"]),
+  canceled: new Set(["canceled"]),
+  timeout: new Set(["timeout"]),
+};
+
+export function isHubTaskTransitionAllowed(from, to) {
+  const allowed = HUB_TASK_TRANSITIONS[String(from || "")];
+  if (!allowed) return false;
+  return allowed.has(String(to || ""));
+}
 
 export const HUB_TOOL_DEFINITIONS = [
   {
@@ -229,17 +250,57 @@ export function createHubProtocol({
       case "io.modelcontextprotocol/tasks/update": {
         const taskId = params.task_id || params.taskId;
         if (!taskId) throw new RpcError(-32602, "tasks/update requires 'task_id'");
+        const existing = getHubTask(db, taskId);
+        if (!existing) throw new RpcError(-32004, `task_not_found: ${taskId}`, { code: "task_not_found" });
+        const requestedStatus =
+          params.status !== undefined && params.status !== null ? String(params.status) : existing.status;
+        if (!HUB_TASK_STATUSES.has(requestedStatus)) {
+          throw new RpcError(-32602, `tasks/update invalid status: ${params.status}`);
+        }
+        if (!isHubTaskTransitionAllowed(existing.status, requestedStatus)) {
+          throw new RpcError(-32602, `invalid_status_transition: ${existing.status} -> ${requestedStatus}`, {
+            code: "invalid_status_transition",
+            from: existing.status,
+            to: requestedStatus,
+          });
+        }
         const task = updateHubTask(db, taskId, {
-          status: params.status,
+          status: requestedStatus,
           result: params.result,
           now: now(),
         });
-        if (!task) throw new RpcError(-32004, `task_not_found: ${taskId}`, { code: "task_not_found" });
         return { ok: true, task };
+      }
+      case "io.modelcontextprotocol/tasks/claim": {
+        // 原子認領：指定 task_id 或依 to 前綴認領下一個 pending task（pending → in_progress）
+        const taskId = params.task_id || params.taskId || "";
+        const to = params.to || params.to_name || "";
+        const result = claimHubTask(db, { taskId, to, now: now() });
+        if (result.notFound) throw new RpcError(-32004, `task_not_found: ${taskId}`, { code: "task_not_found" });
+        return { ok: true, claimed: Boolean(result.claimed), task: result.task ?? null };
       }
       case "io.modelcontextprotocol/tasks/list": {
         const tasks = listHubTasks(db, { status: params.status || "" });
         return { ok: true, tasks };
+      }
+      case "io.modelcontextprotocol/tasks/wait": {
+        const taskId = params.task_id || params.taskId;
+        if (!taskId) throw new RpcError(-32602, "tasks/wait requires 'task_id'");
+        const timeoutMs = Math.max(0, Math.min(60000, Number(params.timeout_ms ?? params.timeoutMs ?? 25000) || 0));
+        const pollMs = Math.max(10, Math.min(1000, Number(params.poll_ms ?? params.pollMs ?? 50) || 50));
+        const startedAt = Date.now();
+        const deadline = startedAt + timeoutMs;
+        for (;;) {
+          const task = getHubTask(db, taskId);
+          if (!task) throw new RpcError(-32004, `task_not_found: ${taskId}`, { code: "task_not_found" });
+          if (HUB_TASK_TERMINAL_STATUSES.has(task.status)) {
+            return { ok: true, task, timed_out: false, waited_ms: Date.now() - startedAt };
+          }
+          if (timeoutMs === 0 || Date.now() >= deadline) {
+            return { ok: true, task, timed_out: true, waited_ms: Date.now() - startedAt };
+          }
+          await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, Math.max(1, deadline - Date.now()))));
+        }
       }
 
       case "io.modelcontextprotocol/rooms/peek": {

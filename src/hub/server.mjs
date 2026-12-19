@@ -21,7 +21,9 @@ import {
  *       · `initialize` / `ping` / `tools/list` / `tools/call`
  *       · `io.modelcontextprotocol/events/{list,poll,subscribe,unsubscribe,heartbeat,members}`
  *       · `io.modelcontextprotocol/events/stream` → 長連線 NDJSON 串流
- *       · `io.modelcontextprotocol/tasks/{get,update,list}`
+ *       · `io.modelcontextprotocol/tasks/{get,update,list,wait}`
+ *       · 若設定 `mcpToken`（或環境變數 `HAIL_HUB_MCP_TOKEN`）需帶 `Authorization: Bearer` 或 `x-hail-token`
+ *         （雲端代理如 OpenAI Dot 的認證邊界；`/health` 不受限）
  *   - `POST /webhooks/<target>`（或 `/webhooks/ingress?to=<target>`）：HTTP Webhook Ingress Router
  *       （若設定 `HAIL_HUB_WEBHOOK_TOKEN` 需帶 `x-hail-token` 或 `Authorization: Bearer`）
  *   - `GET /health`：健康與計數
@@ -34,6 +36,7 @@ export function createHubServer({
   hubName = "hail-hub",
   hubVersion = "0.1.0",
   webhookToken = process.env.HAIL_HUB_WEBHOOK_TOKEN || "",
+  mcpToken = process.env.HAIL_HUB_MCP_TOKEN || "",
   streamPollMs = 60,
   now = () => Date.now(),
 } = {}) {
@@ -97,7 +100,18 @@ export function createHubServer({
     onStream: async (params) => ({ stream: true, params }),
   });
 
+  function requestToken(req) {
+    return (
+      req.headers["x-hail-token"] ||
+      String(req.headers.authorization || "").replace(/^Bearer\s+/i, "")
+    );
+  }
+
   async function handleMcp(req, res) {
+    if (mcpToken && String(requestToken(req) || "") !== mcpToken) {
+      sendJson(res, 401, { jsonrpc: "2.0", id: null, error: { code: -32001, message: "invalid mcp token" } });
+      return;
+    }
     let body;
     try {
       body = await readJsonBody(req);
@@ -123,8 +137,7 @@ export function createHubServer({
 
   async function handleWebhook(req, res, target) {
     if (webhookToken) {
-      const header =
-        req.headers["x-hail-token"] || String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+      const header = requestToken(req);
       if (String(header || "") !== webhookToken) {
         sendJson(res, 401, { ok: false, error: "invalid webhook token" });
         return;
@@ -216,6 +229,8 @@ export function createHubServer({
         service: "hail-hub",
         hub: hubName,
         protocol: MCP_PROTOCOL_VERSION,
+        mcp_auth: mcpToken ? "bearer" : "none",
+        webhook_auth: webhookToken ? "token" : "none",
         uptime_ms: now() - startedAt,
         db_path: resolvedDbPath,
         ...hubStats(db),
@@ -290,6 +305,7 @@ export function createHubServer({
     protocol,
     ttlMs,
     webhookToken,
+    mcpToken,
     get url() {
       return bound.url;
     },

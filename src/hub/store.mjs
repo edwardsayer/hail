@@ -33,6 +33,11 @@ export function formatHubCursor(seq) {
   return `c${Math.max(0, Number(seq) || 0)}`;
 }
 
+/** 跳脫 SQL LIKE 萬用字元（!、%、_），供 target 前綴比對使用（配合 ESCAPE '!'）。 */
+function likePrefixPattern(value) {
+  return `${String(value).replace(/[!%_]/g, (m) => `!${m}`)}/%`;
+}
+
 export function parseHubCursor(cursor) {
   const m = /^c(\d+)$/i.exec(String(cursor ?? ""));
   if (m) return Number(m[1]);
@@ -293,8 +298,8 @@ export function pollHubMessages(db, { cursor = "", to = "", limit = 50, now = Da
   const filters = ["seq > ?"];
   const params = [fromSeq];
   if (to) {
-    filters.push("(to_name = ? OR to_name LIKE ?)");
-    params.push(String(to), `${String(to)}/%`);
+    filters.push("(to_name = ? OR to_name LIKE ? ESCAPE '!')");
+    params.push(String(to), likePrefixPattern(to));
   }
   const rows = db
     .prepare(`SELECT * FROM hub_messages WHERE ${filters.join(" AND ")} ORDER BY seq ASC LIMIT ?`)
@@ -328,8 +333,8 @@ export function listHubMessages(db, { cursor = "", to = "", limit = 50, status =
   const filters = ["seq > ?"];
   const params = [fromSeq];
   if (to) {
-    filters.push("(to_name = ? OR to_name LIKE ?)");
-    params.push(String(to), `${String(to)}/%`);
+    filters.push("(to_name = ? OR to_name LIKE ? ESCAPE '!')");
+    params.push(String(to), likePrefixPattern(to));
   }
   if (status) {
     filters.push("delivery_status = ?");
@@ -494,13 +499,70 @@ export function listHubTasks(db, { status = "" } = {}) {
   return rows.map(hydrateHubTask);
 }
 
+/**
+ * 原子認領 task（跨 process 安全）：以 `BEGIN IMMEDIATE` + 條件式 UPDATE 確保同一 pending task
+ * 只會被一個 runner 認領（`pending` → `in_progress`）。
+ *   - `taskId` 指定時：僅當該 task 為 pending 才認領；不存在回 `{claimed:false, task:null, notFound:true}`。
+ *   - 未指定 `taskId` 時：依建立時間取第一筆符合 `to`（前綴）的 pending task 認領；無則 `task:null`。
+ * 只接受 `pending` 作為認領起點（`in_progress` 不會被重複認領；defer 的 task 不會被同一 runner 重吃）。
+ */
+export function claimHubTask(db, { taskId = "", to = "", now = Date.now() } = {}) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    if (taskId) {
+      const row = db.prepare("SELECT * FROM hub_tasks WHERE task_id = ?").get(String(taskId));
+      if (!row) {
+        db.exec("ROLLBACK");
+        return { claimed: false, task: null, notFound: true };
+      }
+      if (row.status !== "pending") {
+        db.exec("COMMIT");
+        return { claimed: false, task: hydrateHubTask(row) };
+      }
+      const res = db
+        .prepare("UPDATE hub_tasks SET status = 'in_progress', updated_at = ? WHERE task_id = ? AND status = 'pending'")
+        .run(now, String(taskId));
+      db.exec("COMMIT");
+      if (Number(res.changes) > 0) return { claimed: true, task: getHubTask(db, taskId) };
+      return { claimed: false, task: getHubTask(db, taskId) };
+    }
+    const filters = ["status = 'pending'"];
+    const params = [];
+    if (to) {
+      filters.push("(to_name = ? OR to_name LIKE ? ESCAPE '!')");
+      params.push(String(to), likePrefixPattern(to));
+    }
+    const row = db
+      .prepare(`SELECT * FROM hub_tasks WHERE ${filters.join(" AND ")} ORDER BY created_at ASC, rowid ASC LIMIT 1`)
+      .get(...params);
+    if (!row) {
+      db.exec("COMMIT");
+      return { claimed: false, task: null };
+    }
+    const res = db
+      .prepare("UPDATE hub_tasks SET status = 'in_progress', updated_at = ? WHERE task_id = ? AND status = 'pending'")
+      .run(now, row.task_id);
+    db.exec("COMMIT");
+    if (Number(res.changes) > 0) return { claimed: true, task: getHubTask(db, row.task_id) };
+    return { claimed: false, task: null };
+  } catch (error) {
+    try {
+      db.exec("ROLLBACK");
+    } catch {
+      // ignore rollback race
+    }
+    throw error;
+  }
+}
+
 export function completeHubTaskForReply(db, parent, result, { now = Date.now() } = {}) {
   const askId = parent?.ask_id || parent?.message_id;
   if (!askId) return null;
   const taskId = taskIdForAsk(askId);
   const existing = getHubTask(db, taskId);
   if (!existing) return null;
-  if (existing.status === "completed" || existing.status === "canceled") return existing;
+  // 只允許從 pending／in_progress 自動完成；terminal（completed/failed/canceled/timeout）不可被晚到回覆改寫
+  if (existing.status !== "pending" && existing.status !== "in_progress") return existing;
   db.prepare(
     "UPDATE hub_tasks SET status = 'completed', result_json = ?, updated_at = ? WHERE task_id = ?"
   ).run(JSON.stringify(result ?? null), now, taskId);

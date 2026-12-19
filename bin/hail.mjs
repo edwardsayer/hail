@@ -50,6 +50,7 @@ import { runConnectServer, startRemoteRelay } from "../src/remote/connect.mjs";
 import { createTransportRegistry } from "../src/adapters/transport/registry.mjs";
 import { startHubServer } from "../src/hub/server.mjs";
 import { startCli2McpServer } from "../src/hub/cli2mcp.mjs";
+import { createMuseBridge } from "../src/hub/muse-bridge.mjs";
 import {
   dispatchMessage,
   drainInbox,
@@ -112,6 +113,7 @@ Commands:
   webhook                  Manage HTTP Webhook Bot nodes (add | ls | rm | serve)
   hub                      Always-on cloud relay Hub (serve: MCP 2026-07-28 /mcp + /webhooks)
   cli2mcp                  Thin edge MCP server bridging the local hail store (serve)
+  muse                     Muse Bot outer polling bridge (check|pull <alias> --url <hub-url>)
                            add: --url <endpoint> --hmac-secret-env <ENV> [--callback-url <url>]
                            serve: loopback callback endpoint (--port 8787 --host 127.0.0.1)
   ui                       Start the read-only local dashboard (Node HTTP + SSE)
@@ -168,6 +170,12 @@ Global Options:
   --port <n>               With webhook serve: listen port (default 8787)
   --db <path>              With hub serve: SQLite path (default <home>/hub.db)
   --ttl-ms <ms>            With hub serve: message TTL in ms (default 7 days)
+  --mcp-token-env <ENV>    With hub serve: env var holding the MCP bearer token (default HAIL_HUB_MCP_TOKEN)
+  --state-file <path>      With muse check/pull: cursor state file (default <home>/cloudbots/muse-<alias>.json)
+  --cursor <cursor>        With muse check/pull: initial cursor override (c<N>)
+  --max-wakes <n>          With muse pull: wake-rate cap per window (default 5)
+  --window-ms <ms>         With muse pull: wake-rate sliding window in ms (default 60000)
+  --no-ack                 With muse pull: fetch bodies without room_ack
   --if-idle                With send/schedule: defer until target is idle (and no user draft)
   --in <duration>          With schedule add: one-shot delay (e.g. 10s, 15m, 1h30m)
   --every <duration>       With schedule add: repeating interval (e.g. 5m, 1h)
@@ -292,6 +300,12 @@ async function main() {
       open: { type: "boolean", default: false },
       db: { type: "string" },
       "ttl-ms": { type: "string" },
+      "mcp-token-env": { type: "string" },
+      "state-file": { type: "string" },
+      cursor: { type: "string" },
+      "max-wakes": { type: "string" },
+      "window-ms": { type: "string" },
+      "no-ack": { type: "boolean", default: false },
       subscribe: { type: "string" },
       peer: { type: "string" },
       as: { type: "string" },
@@ -562,11 +576,21 @@ async function main() {
         host: values.host || "127.0.0.1",
         port: values.port !== undefined ? Number(values.port) : 8787,
         ttlMs: values["ttl-ms"] !== undefined ? Number(values["ttl-ms"]) : undefined,
+        mcpToken:
+          values["mcp-token-env"] !== undefined
+            ? process.env[String(values["mcp-token-env"])] || ""
+            : undefined,
       });
       output(
-        { url: hub.url, host: hub.host, port: hub.port, db_path: hub.dbPath },
+        {
+          url: hub.url,
+          host: hub.host,
+          port: hub.port,
+          db_path: hub.dbPath,
+          mcp_auth: hub.mcpToken ? "bearer" : "none",
+        },
         values.json,
-        (info) => `hail-hub listening on ${info.url} (db=${info.db_path}; Ctrl+C to stop)`
+        (info) => `hail-hub listening on ${info.url} (db=${info.db_path}, mcp_auth=${info.mcp_auth}; Ctrl+C to stop)`
       );
       await new Promise((resolve) => {
         const stop = () => {
@@ -603,6 +627,49 @@ async function main() {
       return;
     }
     throw new Error(`Unknown cli2mcp subcommand: ${sub}`);
+  }
+
+  if (cmd === "muse") {
+    const sub = positionals[1] || "check";
+    if (sub === "check" || sub === "pull") {
+      const alias = positionals[2] || "muse-bot";
+      const tokenEnv = values["token-env"];
+      const token = tokenEnv ? process.env[String(tokenEnv)] || "" : "";
+      const bridge = createMuseBridge({
+        url: values.url,
+        token,
+        alias,
+        cursor: values.cursor || "",
+        explicitHome: values.home,
+        statePath: values["state-file"] || null,
+      });
+      if (sub === "check") {
+        const peek = await bridge.check({ limit: values.limit !== undefined ? Number(values.limit) : 50 });
+        output(peek, values.json, (r) =>
+          r.has_new ? `muse ${alias}: ${r.count} new message(s) (cursor=${r.cursor})` : `muse ${alias}: no new messages (cursor=${r.cursor})`
+        );
+        return;
+      }
+      const store = openStore(values.home);
+      try {
+        const res = await bridge.pollOnce({
+          limit: values.limit !== undefined ? Number(values.limit) : 50,
+          ack: !values["no-ack"],
+          store,
+          maxWakes: values["max-wakes"] !== undefined ? Number(values["max-wakes"]) : undefined,
+          windowMs: values["window-ms"] !== undefined ? Number(values["window-ms"]) : undefined,
+        });
+        output(res, values.json, (r) => {
+          if (r.rate_limited) return `muse ${alias}: ${r.count} new message(s) but wake rate-limited (retry in ${Math.ceil((r.retry_after_ms || 0) / 1000)}s)`;
+          if (!r.has_new) return `muse ${alias}: no new messages (cursor=${r.cursor})`;
+          return `muse ${alias}: ${r.count} message(s) fetched & acked (cursor=${r.cursor})`;
+        });
+        return;
+      } finally {
+        store.close();
+      }
+    }
+    throw new Error(`Unknown muse subcommand: ${sub}`);
   }
 
   if (cmd === "connect") {
