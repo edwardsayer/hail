@@ -15,6 +15,7 @@ history:
   - "2026-12-17: finalize 歸檔 core.security-difc-governance（merge 0e91035）"
   - "2026-12-17: finalize 歸檔 core.scheduled-callback-macro（merge b3a4401）"
   - "2026-12-17: finalize 歸檔 core.adapter-hardening（merge be3c377）"
+  - "2026-12-19: 依 20:03 使用者指示，將 core.t3-code-adapter 轉為獨立 planning/BACKLOG-core.t3-code-adapter.md"
 ---
 # Track: core — Hail 核心基礎設施、安全治理與本機 Adapter
 
@@ -33,7 +34,6 @@ history:
 <!-- 只列全部未歸檔及最近一次 finalize 歸檔批次；下一批歸檔替換上一批列，原件保留 archive。TRACK 不另加輪次記錄章節。 -->
 | stage | 說明 |
 |---|---|
-| `core.t3-code-adapter` | Wave 3：T3 Code Workspace Adapter（`t3 thread` + 原子喚醒限流 + 固定 `WAKE_TEXT`） |
 | `core.adapter-hardening` | （2026-12-17 已完成並歸檔，merge `be3c377`）Adapter 已知缺口收斂（`capabilities` 路由、`asyncRewake` 實機驗證、插件標準打包評估） |
 
 ## 限制
@@ -43,7 +43,7 @@ history:
 
 ## 3. 跨 stage 注意事項
 - `trackman` 去 Orca 化所需的 `hail` 契約由 `core.wave1-baseline`（已完成）、`core.peer-inspection-activity` 與 `core.scheduled-callback-macro` 承接；`D:\GitDev\trackman` 端腳本改接不在本 repo 執行。
-- `core.wave1-baseline`、`core.peer-inspection-activity`、`core.security-difc-governance`、`core.scheduled-callback-macro` 與 `core.adapter-hardening` 均已併入 `master` 並歸檔（全量測試基線 `node --test test/*.test.mjs` 102/102 通過）；`core.t3-code-adapter` 維持 `backlog` 延後。
+- `core.wave1-baseline`、`core.peer-inspection-activity`、`core.security-difc-governance`、`core.scheduled-callback-macro` 與 `core.adapter-hardening` 均已併入 `master` 並歸檔（全量測試基線 `node --test test/*.test.mjs` 102/102 通過）；原 `core.t3-code-adapter` 已依 2026-12-19 20:03 使用者指示轉置於獨立的 `planning/BACKLOG-core.t3-code-adapter.md`。
 
 ## 4. 規格與依據
 - [hail.architecture.md](../specs/hail.architecture.md) — 去中心化跨 Harness CLI 對講機系統架構與規格

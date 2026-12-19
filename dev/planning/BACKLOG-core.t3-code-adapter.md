@@ -12,15 +12,16 @@ depends_on:
 history:
   - "2026-12-17: 自 dev/backlog.md Wave 3 #7 與 security-diagnostics 提案轉換立案"
   - "2026-12-17: 使用者指示 T3 Code 先不做，維持 backlog 延後"
+  - "2026-12-19: 依 20:03 使用者明確指示，自 STAGE-core.t3-code-adapter.md 明確轉為獨立 BACKLOG-core.t3-code-adapter.md（維持 backlog）"
 ---
-# Stage: core.t3-code-adapter — T3 Code Workspace Adapter 與原子喚醒限流
+# Backlog: core.t3-code-adapter — T3 Code Workspace Adapter 與原子喚醒限流
 
 ## 1. 現況摘要
 - 進度：完成 0；移交 0
-- 當前焦點：依使用者指示維持 `backlog` 延後，暫不啟動
+- 當前焦點：依 2026-12-19 20:03 使用者指示明確轉為獨立 `BACKLOG-core.t3-code-adapter.md`（原 `STAGE-core.t3-code-adapter.md` 更名），維持 `backlog` 延後
 - 阻塞：無（延後處理）
-- 下一步：獲授權轉為 `todo` 後，實作 `src/adapters/workspace/t3-code.mjs` 與原子限流模組
-- 最後更新：2026-12-17
+- 下一步：獲授權轉為 `todo` 並立回 stage 後，實作 `src/adapters/workspace/t3-code.mjs` 與原子限流模組
+- 最後更新：2026-12-19
 
 ## 2. 目標與範圍
 補齊 `AGENTS.md` 與 `hail.architecture.md` 預留的 **T3 Code** Workspace Adapter：
