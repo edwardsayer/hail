@@ -3,7 +3,7 @@ schema_version: 2
 track: cloudbots
 tags: [hail, cloudbots, openai-dot, mcp-events, fetch-by-id]
 stage: openai-dot-mcp-events
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-cloudbots
 branch: feat/cloudbots
 authorized_through: local_integration
@@ -22,10 +22,10 @@ history:
 
 ## 1. 現況摘要
 - 進度：完成 4；移交 0
-- 當前焦點：R3 獨立複審 PASS（P1-1 cursor checkpoint 與 P2-1 taint 外流測試已關閉；commit `e9e424d`）
-- 阻塞：無（等待 hail-main 核配 master 合併時段）
-- 下一步：與 duet/muse 一併申請 master 合併時段後整合、finalize 歸檔
-- 最後更新：2026-12-18
+- 當前焦點：完成並歸檔（master merge `a74f84e`；R3 獨立複審 PASS）
+- 阻塞：無
+- 下一步：無（stage 已結案歸檔）
+- 最後更新：2026-12-19（finalize）
 
 ## 2. 目標與範圍
 打通本機 `hail` 生態與 **OpenAI Dot（ChatGPT Remote MCP Agent）** 的雙向協作：
@@ -90,5 +90,24 @@ history:
 - Spec：已同步（dev/specs/cloudbots.dot.md checkpoint 語意）
 - 續接：R2 P1-1／P2-1 已關閉；待與 duet/muse 一併申請 master 合併時段。
 - 下一步：待 duet R3 複審完成後回報 hail-main 申請 master 合併時段
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R4（2026-12-19）：master 整合、驗證與 finalize 歸檔
+- 授權依據：2026-12-17 22:39 使用者授權 `cloudbots` 後三項 stage 至 `local_integration`；依 hail-main 協調訊息 `msg_313547ef79e7`（使用者 2026-12-19 17:03 選項 A 放行、核配 master `bff5e42` 獨佔合併時段）。
+- 做了什麼：在核配時段從來源 `feat/cloudbots` HEAD `6dd0f93` 將 Dot／Duet／Muse 交付以 `git merge --no-ff feat/cloudbots` 合入 master（基線 `bff5e42`，整合 merge `a74f84e`）；整合後全量測試 135/135、20 檔通過，`hail adapters list` 含 webhook；Dot R3 reviewer PASS，risk gate 不適用；status done、pre-finalize/final 檢查通過後歸檔至 `dev/archive/stages/STAGE-cloudbots.openai-dot-mcp-events.md`，更新 TRACK。
+- 回合結果：product
+- 審查：PASS｜report: tests/cloudbots/cloudbots.openai-dot-mcp-events-R3/review.md
+- 回合出口：complete
+- 證據：diff: repo=D:\GitDev\hail branch=master base=bff5e42 head=a74f84e（merge feat/cloudbots，來源 HEAD 6dd0f93）
+- 證據：command: node --test test/*.test.mjs → PASS (135/135, 20 test files, 0 fail/0 skipped)
+- 證據：command: node bin/hail.mjs adapters list → includes webhook (http-webhook, queue-while-busy)
+- 證據：command: track_status.py --next --track cloudbots --json → state=done, next=null, exitCode=4（查詢成功）
+- 證據：command: track_status.py --check --track cloudbots --stage cloudbots.openai-dot-mcp-events --phase pre-finalize → PASS
+- 證據：command: track_status.py --check --track cloudbots --phase final --all → PASS
+- 證據：report: tests/cloudbots/cloudbots.openai-dot-mcp-events-R3/review.md（獨立複審 PASS，reviewed rev e9e424d）
+- Spec：已同步（dev/specs/cloudbots.dot.md；hail.architecture.md、origin-journey.md）
+- 續接：無（已合入 master 並歸檔）
+- 下一步：無（stage 已結案歸檔）
 <!-- track-next:1 -->
 <!-- track-exit:1 -->

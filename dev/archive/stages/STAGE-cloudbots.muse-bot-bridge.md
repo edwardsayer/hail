@@ -3,7 +3,7 @@ schema_version: 2
 track: cloudbots
 tags: [hail, cloudbots, muse-bot, polling, webhook, rate-limit]
 stage: muse-bot-bridge
-status: doing
+status: done
 worktree: D:\GitDev\hail-wt-cloudbots
 branch: feat/cloudbots
 authorized_through: local_integration
@@ -23,10 +23,10 @@ history:
 
 ## 1. 現況摘要
 - 進度：完成 4；移交 0
-- 當前焦點：R2 獨立盲審 PASS-with-risk；使用者已於 2026-12-19 17:03 選項 A 放行（核准 rev `5945461`）；master 時段已核配
+- 當前焦點：完成並歸檔（master merge `a74f84e`；R2 獨立複審 PASS-with-risk、使用者已核准殘餘風險）
 - 阻塞：無
-- 下一步：與 dot/duet 一併整合、驗證並 finalize 歸檔
-- 最後更新：2026-12-18
+- 下一步：無（stage 已結案歸檔）
+- 最後更新：2026-12-19（finalize）
 
 ## 2. 目標與範圍
 支援 **Muse Bot**（外層輕量排程／分鐘級輪詢檢查收件匣、有新訊息才喚醒 LLM 的協作模型）接入 `hail` 訊息網：
@@ -79,5 +79,25 @@ history:
 - Spec：已同步（dev/specs/cloudbots.muse.md 與實作一致）
 - 續接：無 P0/P1 須修；P2 為報告級殘餘，不阻擋合併（獨立 reviewer 建議 OK）。
 - 下一步：於核配時段整合 feat/cloudbots 至 master，完成全量驗證及 Stage finalize
+<!-- track-next:1 -->
+<!-- track-exit:1 -->
+
+### R3（2026-12-19）：risk 核准、master 整合、驗證與 finalize 歸檔
+- 授權依據：2026-12-17 22:39 使用者授權 `cloudbots` 後三項 stage 至 `local_integration`；使用者 2026-12-19 17:03 明確選項 A 放行；hail-main 協調訊息 `msg_313547ef79e7` 核配 master `bff5e42` 獨佔合併時段。
+- 做了什麼：記錄使用者風險核准 `risk｜rev: 5945461d67d321073e1a071d4ad309fb034f4dd5`；在核配時段從來源 `feat/cloudbots` HEAD `6dd0f93` 將交付以 `git merge --no-ff feat/cloudbots` 合入 master（基線 `bff5e42`，整合 merge `a74f84e`）；整合後全量測試 135/135、20 檔通過，`hail adapters list` 含 webhook；status done、pre-finalize/final 檢查通過後歸檔至 `dev/archive/stages/STAGE-cloudbots.muse-bot-bridge.md`，更新 TRACK。
+- 核准證據：risk｜rev: 5945461d67d321073e1a071d4ad309fb034f4dd5｜ref: 使用者 2026-12-19 17:03 指令「選項 A 放行一次合併歸檔」（hail-main 傳達 msg_313547ef79e7）
+- 回合結果：product
+- 審查：PASS-with-risk｜report: tests/cloudbots/cloudbots.muse-bot-bridge-R2/review.md
+- 回合出口：complete
+- 證據：diff: repo=D:\GitDev\hail branch=master base=bff5e42 head=a74f84e（merge feat/cloudbots，來源 HEAD 6dd0f93）
+- 證據：command: node --test test/*.test.mjs → PASS (135/135, 20 test files, 0 fail/0 skipped)
+- 證據：command: node bin/hail.mjs adapters list → includes webhook (http-webhook, queue-while-busy)
+- 證據：command: track_status.py --next --track cloudbots --json → state=done, next=null, exitCode=4（查詢成功）
+- 證據：command: track_status.py --check --track cloudbots --stage cloudbots.muse-bot-bridge --phase pre-finalize → PASS
+- 證據：command: track_status.py --check --track cloudbots --phase final --all → PASS
+- 證據：report: tests/cloudbots/cloudbots.muse-bot-bridge-R2/review.md（獨立複審 PASS-with-risk、無 P0/P1，reviewed rev 5945461）
+- Spec：已同步（dev/specs/cloudbots.muse.md；hail.architecture.md、origin-journey.md）
+- 續接：無（已合入 master 並歸檔）
+- 下一步：無（stage 已結案歸檔）
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
