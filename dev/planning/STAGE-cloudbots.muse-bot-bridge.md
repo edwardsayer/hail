@@ -17,22 +17,15 @@ depends_on:
 history:
   - "2026-12-17: 依使用者需求與 cloud-relay 提案 §1.1 立案 Muse Bot 介接 stage"
   - "2026-12-18: 授權啟動（todo→doing），完成 R1 實作：muse-bridge 零推論輪詢／限流、webhook 模式註冊、CLI muse check|pull、muse 規格與閉環測試"
-  - "2026-12-18: 獨立盲審 R2 PASS-with-risk（無 P0/P1，9 項 P2）；等待使用者 risk decision 與 master 時段核配"
-wait_on: user
-wait_scope: stage
-wait_gate_id: risk
-wait_release_condition: user: 接受 Muse R2 PASS-with-risk 殘餘風險清單（由 hail-main 統一呈報一次性拍板放行）
-wait_summary: [Muse R2 PASS-with-risk 殘餘風險接受] R2 獨立盲審判 PASS-with-risk、無 P0/P1（9 項 P2 已記錄）；殘餘：真實 Muse 端點未實機連線（以模擬 Hub+CLI 閉環替代）、at-most-once 喚醒、狀態檔毀損重播、限流需顯式傳 store、共用 webhook_callback_limits 清理等。建議：接受以文件化殘餘結案。
-wait_artifact: tests/cloudbots/cloudbots.muse-bot-bridge-R2/review.md
-wait_since: 2026-12-18
+  - "2026-12-18: 獨立盲審 R2 PASS-with-risk（無 P0/P1，9 項 P2）；2026-12-19 使用者選項 A 放行並核配 master 時段"
 ---
 # Stage: cloudbots.muse-bot-bridge — Muse Bot 介接（外層輪詢喚醒／Webhook 雙模橋接）
 
 ## 1. 現況摘要
 - 進度：完成 4；移交 0
-- 當前焦點：R2 獨立盲審 PASS-with-risk（無 P0/P1；9 項 P2 報告級殘餘已列於 R2 review）
-- 阻塞：等待使用者 risk decision（PASS-with-risk；由 hail-main 統一呈報）與 master 合併時段核配
-- 下一步：取得 risk 核准證據後記入 Stage 並與 dot/duet 一併整合 finalize
+- 當前焦點：R2 獨立盲審 PASS-with-risk；使用者已於 2026-12-19 17:03 選項 A 放行（核准 rev `5945461`）；master 時段已核配
+- 阻塞：無
+- 下一步：與 dot/duet 一併整合、驗證並 finalize 歸檔
 - 最後更新：2026-12-18
 
 ## 2. 目標與範圍
@@ -76,15 +69,15 @@ wait_since: 2026-12-18
 - 做了什麼：獨立 reviewer 判 PASS-with-risk、無 P0/P1；確認限流於 fetch/ack/cursor 之前檢查、超限不取件不推進、`events/list` 唯讀不含正文、Pointer Envelope+DIFC taint、Loop Guard 不可繞、webhook env-only 憑證皆成立，並獨立執行 `node --test test/cloudbots-muse.test.mjs` 2/2 PASS。紀錄 9 項 P2（報告級：at-most-once 喚醒順序、狀態檔毀損重播、reply hop 覆寫、CLI 說明錯位、`--no-ack` 文案、批次單則錯誤隔離、R1 文件測試檔數更正為 20、限流表清理跨 bucket、限流需顯式 store）；其中測試檔數已於 commit `e9e424d` 更正為 20 檔。
 - 回合結果：docs
 - 審查：PASS-with-risk｜report: tests/cloudbots/cloudbots.muse-bot-bridge-R2/review.md
-- 解除條件：user: 接受 Muse R2 PASS-with-risk 殘餘風險清單（由 hail-main 統一呈報一次性拍板放行）
-- 回合出口：external_blocker
+- 核准證據：risk｜rev: 5945461d67d321073e1a071d4ad309fb034f4dd5｜ref: 使用者 2026-12-19 17:03 指令「選項 A 放行一次合併歸檔」（hail-main 傳達 msg_313547ef79e7）
+- 回合出口：continue
 - 證據：report: tests/cloudbots/cloudbots.muse-bot-bridge-R2/review.md（PASS-with-risk，無 P0/P1）
 - 證據：document: dev/specs/cloudbots.muse.md（R2 核對 CLI/限流/webhook 契約與實作一致）
-- 證據：blocker: R2 判 PASS-with-risk 且無 P0/P1；尚缺使用者 risk 核准證據（wait_on=user, gate=risk）
+- 證據：document: dev/tests/cloudbots/cloudbots.muse-bot-bridge-R2/review.md（reviewer 殘餘風險已由使用者選項 A 接受）
 - 證據：command: node --test test/cloudbots-muse.test.mjs → PASS (2/2)
 - 證據：command: node --test test/*.test.mjs → PASS (135/135, 20 test files)
 - Spec：已同步（dev/specs/cloudbots.muse.md 與實作一致）
 - 續接：無 P0/P1 須修；P2 為報告級殘餘，不阻擋合併（獨立 reviewer 建議 OK）。
-- 下一步：等待使用者 risk decision 與 hail-main master 合併時段核配
+- 下一步：於核配時段整合 feat/cloudbots 至 master，完成全量驗證及 Stage finalize
 <!-- track-next:1 -->
 <!-- track-exit:1 -->
