@@ -268,6 +268,7 @@ test("C6 Hub 查無某信時不卡住其他收件，資料回來後接續確認�
   await worker.poll();
   assert.equal(await f.receipt(gone), "room_acked");
   assert.deepEqual((await f.inbox()).map(m => m.id), [answer]);
+  await f.record("restored-after-delivery", [gone, kept, answer]);
 
   // 尚未投遞就查無
   f.offline("thread-a");
@@ -287,6 +288,7 @@ test("C6 Hub 查無某信時不卡住其他收件，資料回來後接續確認�
   await rebinding.poll();
   assert.equal(await f.receipt(lost), "fetched");
   assert.equal(getMessage(f.store.db, lost).to_session, "thread-a");
+  await f.record("restored-before-delivery", [lost, next]);
 });
 
 test("C4b 舊版遺留、已過期或 Hub 不可達時，中斷副本仍會釋回", async t => {
@@ -294,23 +296,28 @@ test("C4b 舊版遺留、已過期或 Hub 不可達時，中斷副本仍會釋�
   f.online("thread-a");
   const ids = await send(f, 3);
   await f.start().poll();
+  // ids[0] 已讀未確認：Hub 不可達時 flush 會丟錯，釋回必須排在它之前。
+  await f.read(ids[0]);
+  const stuck = ids.slice(1);
   const stick = () => {
-    for (const id of ids) f.store.db.prepare("UPDATE messages SET delivery_status='dispatching' WHERE message_id=?").run(id);
+    for (const id of stuck) f.store.db.prepare("UPDATE messages SET delivery_status='dispatching' WHERE message_id=?").run(id);
   };
-  const statuses = () => ids.map(id => getMessage(f.store.db, id).delivery_status);
+  const statuses = () => stuck.map(id => getMessage(f.store.db, id).delivery_status);
   const hooked = () => runHook(f.store, f.agent("thread-a"), { event: "PostToolUse" }).messages.map(m => m.message_id);
 
   // 舊版重啟後把中斷項移到 routes；Hub 又連不上
   stick();
   await f.down();
   await assert.rejects(f.start().poll());
-  assert.deepEqual(statuses(), ["queued", "queued", "queued"]);
+  assert.deepEqual(statuses(), ["queued", "queued"]);
+  await f.record("released-while-hub-down", ids);
   // 超過有效期後檢查點已無此項
   stick();
   f.advance(8 * 24 * 60 * 60 * 1000);
   await f.start().poll().catch(() => {});
-  assert.deepEqual(statuses(), ["queued", "queued", "queued"]);
-  assert.deepEqual(hooked().sort(), [...ids].sort());
+  assert.deepEqual(statuses(), ["queued", "queued"]);
+  await f.record("released-after-expiry", ids);
+  assert.deepEqual(hooked().sort(), [...stuck].sort());
   assert.equal(f.wakes.length, 3, "釋回不重新喚醒");
 });
 

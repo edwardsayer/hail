@@ -116,6 +116,7 @@ Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的�
 實作：`src/hub/session-gateway.mjs`、`src/hub/muse-worker.mjs`。驗收：`test/gateway-lifecycle.test.mjs`。
 
 - 同一狀態目錄只允許一個 Worker。Worker 持有 muse-worker.lock 的作業系統鎖，第二個實例以 `WORKER_LOCKED` 結束，行程終止即釋放。不同工作目錄不共用鎖，仍須遵守每個地址僅啟動一個收件程式。舊版程式不認此鎖，升級與回退前都要先停止另一版。
+- 回退本機 Gateway 到無此段行為的版本前：停止 Worker，刪除 muse-worker.json 中 `waiting`、`routes` 帶 `missing` 的項目。舊版遇到這些項目會整輪丟 `message_not_found`，到過期前不投遞新訊息。
 - Gateway 在 codex queue 途中被終止時，本機副本停在 `dispatching`。每輪輪詢在呼叫 Hub 之前將其釋回未讀（含舊版遺留及已過期者），不重新喚醒，回條 `receipt_detail` 記 `gateway interrupted during codex queue; not re-sent`。
 - Hub 回 `message_not_found` 的單筆不中斷整輪。項目保留到過期並每輪重試，muse-worker.json 對應項記 `missing` 時間；已讀待確認者的回覆一併留在本機。Hub 資料回來後接續投遞、確認與轉送。stderr 另寫一次 `missing on hub <id>`。
 

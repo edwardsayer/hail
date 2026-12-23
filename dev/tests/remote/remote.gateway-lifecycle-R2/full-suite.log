@@ -1,42 +1,46 @@
-✔ resolveDeliveryStrategy covers full capabilities matrix across idle, busy, awaiting_human, and offline (3.4974ms)
-✔ dispatchMessage enforces capabilities matrix: skips deliver while hook-drain busy and suppresses busy workspace fallback (56.371ms)
-✔ orcaWorkspaceAdapter.hostWake wakes Orca chat via orca agent send and protects terminal panes by default (2.1439ms)
-✔ jcodeAdapter install/uninstall supports --dry-run and readTranscript reads Jcode session JSON safely (51.2783ms)
-✔ plugin.json conforms to agent-plugins.org v1.0.0 manifest schema and matches live registries (53.3781ms)
-✔ hub store: monotonic cursor, idempotent message_id, TTL prune, Loop Guard, tasks and members (44.4774ms)
-✔ hail-hub MCP 2026-07-28 endpoint: initialize, tools, events, tasks, webhook ingress, stream and health (412.6385ms)
-✔ cli2mcp thin edge MCP server exposes the local hail store over MCP 2026-07-28 (123.7559ms)
-✔ PoC-3: cloud hub closed loop (offline queue → catch-up → ask_id wake → room_ack → hop increment) (3256.174ms)
-✔ Dot MCP Events: auth boundary, pointer bell → room_fetch → room_ack → reply, catch-up (215.1785ms)
-✔ Dot initiated room_send wakes local agent through mcp relay (pointer envelope + DIFC taint) (1062.156ms)
-✔ Duet MCP Tasks: long wait, timeout, task loop continuation, duplicate dedupe, reply and hop guard (512.1273ms)
-✔ Duet watch --task bridge wakes local session with pointer envelope, taint and idempotent dedupe (791.3958ms)
-✔ Muse polling bridge: zero-wake check, fetch+ack on new mail, cursor state, rate limit and Loop Guard (1208.7638ms)
-✔ Muse webhook mode registers as webhook harness node with env-only credentials (42.1628ms)
-✔ C1 Gateway 離線時 Muse 寄信，恢復後逐筆投遞一次且未讀不 ACK (267.8269ms)
-ℹ {"label":"gateway-offline","cursor":"","rows":[{"id":"24c7f357-9a97-4c10-b0ae-9a52232461be","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"2d11ff9d-5455-4757-8baf-09c4613dba38","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"5d7380c5-0f7e-4090-bf79-b199169d3132","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"37a6761a-80a1-4da0-bd01-f4697b998a26","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"58e252db-1d45-48cc-847f-ef57f8c3827d","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"}]}
-ℹ {"label":"recovered","cursor":"c5","rows":[{"id":"24c7f357-9a97-4c10-b0ae-9a52232461be","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"2d11ff9d-5455-4757-8baf-09c4613dba38","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"5d7380c5-0f7e-4090-bf79-b199169d3132","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"37a6761a-80a1-4da0-bd01-f4697b998a26","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"58e252db-1d45-48cc-847f-ef57f8c3827d","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
-✔ C2 VPS 離線時本機回覆保留，恢復後只送達一次；回應遺失與 Muse 重送不重複 (174.1405ms)
-ℹ {"label":"vps-offline","cursor":"c1","rows":[{"id":"41e1715e-29fe-4672-bb53-1f16f62d5a21","thread":"thread-a","wakes":1,"local":"replied","hub":"offline"},{"id":"7c1efc66-26b4-4e83-be7b-d7332db821a4","thread":"external:muse:local","wakes":0,"local":"accepted_by_transport","hub":"offline"}]}
-ℹ {"label":"vps-recovered","cursor":"c1","rows":[{"id":"41e1715e-29fe-4672-bb53-1f16f62d5a21","thread":"thread-a","wakes":1,"local":"replied","hub":"room_acked"},{"id":"7c1efc66-26b4-4e83-be7b-d7332db821a4","thread":"external:muse:local","wakes":0,"local":"replied","hub":"fetched"},{"id":"75766d95-eb20-4aa9-a149-53bde148f578","thread":"external:muse:local","wakes":0,"local":"fetched_by_agent","hub":"fetched"}]}
-✔ C3 入列、投遞未讀、已讀未確認三個時點重啟，重播與 ACK 正確 (131.7497ms)
-ℹ {"label":"enqueued-restart","cursor":"","rows":[{"id":"3ad6b19c-793b-4a93-af0b-5e0f92e8e241","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"}]}
-ℹ {"label":"delivered-unread-restart","cursor":"c1","rows":[{"id":"3ad6b19c-793b-4a93-af0b-5e0f92e8e241","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
-ℹ {"label":"read-unacked-restart","cursor":"c1","rows":[{"id":"3ad6b19c-793b-4a93-af0b-5e0f92e8e241","thread":"thread-a","wakes":1,"local":"fetched_by_agent","hub":"room_acked"}]}
-✔ C4 codex queue 進行中被強制終止，重啟後信件可追回且不重送 (501.6747ms)
-ℹ {"label":"killed-during-queue","cursor":"c1","rows":[{"id":"96997a14-c1cf-477c-bad8-6f0e1c530c6e","thread":"thread-a","wakes":1,"local":"queued","hub":"fetched"}]}
-✔ C5 換綁、舊 Thread 結束與重送交錯，舊信仍屬舊收件者 (102.6924ms)
-ℹ {"label":"old-thread-gone","cursor":"c2","rows":[{"id":"5c69a861-e27c-5f55-0049-844ce27a6905","thread":"thread-a","wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"5bb4bbec-1f42-404c-ab92-f51bde69eb31","thread":"thread-b","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
-ℹ {"label":"old-thread-resumed","cursor":"c2","rows":[{"id":"5c69a861-e27c-5f55-0049-844ce27a6905","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"5bb4bbec-1f42-404c-ab92-f51bde69eb31","thread":"thread-b","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
-missing on hub dfca108b-cf4e-4cd5-a30d-0432e7c4f477
-missing on hub 5ada9066-6279-4e05-9763-c6201aeb63e4
-✔ C6 Hub 查無某信時不卡住其他收件，資料回來後接續確認與回覆 (215.7447ms)
-ℹ {"label":"missing-after-delivery","cursor":"c2","rows":[{"id":"dfca108b-cf4e-4cd5-a30d-0432e7c4f477","thread":"thread-a","wakes":1,"local":"replied","hub":null},{"id":"e6c83551-477c-48e6-9755-7f86c67c4485","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"80fcb4c3-77b2-4145-a3ab-f4add6cbdecd","thread":"external:muse:local","wakes":0,"local":"accepted_by_transport","hub":null}]}
-ℹ {"label":"missing-before-delivery","cursor":"c5","rows":[{"id":"5ada9066-6279-4e05-9763-c6201aeb63e4","thread":"thread-a","wakes":0,"local":null,"hub":null},{"id":"b36489a3-6506-4643-8545-520e6d1d68de","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
-✔ C4b 舊版遺留、已過期或 Hub 不可達時，中斷副本仍會釋回 (123.4076ms)
-✔ C7 Yoda Worker：Hub 中斷與重啟後沿用已落盤回覆，不重跑回合 (129.8359ms)
-ℹ {"label":"yoda","id":"f1f5306d-0d54-42a4-8204-e0b6b7196fab","thread":"ephemeral yoda/codex turn","wakes":1,"receipt":"room_acked","state":{"wakes":[1798038643269],"lastActivity":1798038643269,"cursor":"c1"}}
-✔ C8 同一狀態目錄只允許一個 Worker，持有者被終止後可接手 (345.6099ms)
+✔ resolveDeliveryStrategy covers full capabilities matrix across idle, busy, awaiting_human, and offline (3.0335ms)
+✔ dispatchMessage enforces capabilities matrix: skips deliver while hook-drain busy and suppresses busy workspace fallback (61.7462ms)
+✔ orcaWorkspaceAdapter.hostWake wakes Orca chat via orca agent send and protects terminal panes by default (1.694ms)
+✔ jcodeAdapter install/uninstall supports --dry-run and readTranscript reads Jcode session JSON safely (28.7978ms)
+✔ plugin.json conforms to agent-plugins.org v1.0.0 manifest schema and matches live registries (55.99ms)
+✔ hub store: monotonic cursor, idempotent message_id, TTL prune, Loop Guard, tasks and members (48.4221ms)
+✔ hail-hub MCP 2026-07-28 endpoint: initialize, tools, events, tasks, webhook ingress, stream and health (421.3983ms)
+✔ cli2mcp thin edge MCP server exposes the local hail store over MCP 2026-07-28 (111.7912ms)
+✔ PoC-3: cloud hub closed loop (offline queue → catch-up → ask_id wake → room_ack → hop increment) (3527.3999ms)
+✔ Dot MCP Events: auth boundary, pointer bell → room_fetch → room_ack → reply, catch-up (229.6065ms)
+✔ Dot initiated room_send wakes local agent through mcp relay (pointer envelope + DIFC taint) (1217.4143ms)
+✔ Duet MCP Tasks: long wait, timeout, task loop continuation, duplicate dedupe, reply and hop guard (520.3437ms)
+✔ Duet watch --task bridge wakes local session with pointer envelope, taint and idempotent dedupe (822.9709ms)
+✔ Muse polling bridge: zero-wake check, fetch+ack on new mail, cursor state, rate limit and Loop Guard (1473.7508ms)
+✔ Muse webhook mode registers as webhook harness node with env-only credentials (42.1299ms)
+✔ C1 Gateway 離線時 Muse 寄信，恢復後逐筆投遞一次且未讀不 ACK (330.3893ms)
+ℹ {"label":"gateway-offline","cursor":"","rows":[{"id":"e8076921-f9e0-4ab0-a96f-4ff755ad8562","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"6d662944-aa1b-4bb9-84a9-4cd46620bf1d","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"81ac5293-333c-4f95-809e-944a838887d6","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"f58264d7-96b0-4101-835d-75cac6c51253","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"eb4d511b-1f11-4824-9299-7aeca868b597","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"}]}
+ℹ {"label":"recovered","cursor":"c5","rows":[{"id":"e8076921-f9e0-4ab0-a96f-4ff755ad8562","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"6d662944-aa1b-4bb9-84a9-4cd46620bf1d","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"81ac5293-333c-4f95-809e-944a838887d6","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"f58264d7-96b0-4101-835d-75cac6c51253","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"eb4d511b-1f11-4824-9299-7aeca868b597","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+✔ C2 VPS 離線時本機回覆保留，恢復後只送達一次；回應遺失與 Muse 重送不重複 (216.9565ms)
+ℹ {"label":"vps-offline","cursor":"c1","rows":[{"id":"acea225a-67a5-4ded-8d4f-41c4c93d13dd","thread":"thread-a","wakes":1,"local":"replied","hub":"offline"},{"id":"5a772e25-fb4d-41d3-8fb0-31c05f3f50b4","thread":"external:muse:local","wakes":0,"local":"accepted_by_transport","hub":"offline"}]}
+ℹ {"label":"vps-recovered","cursor":"c1","rows":[{"id":"acea225a-67a5-4ded-8d4f-41c4c93d13dd","thread":"thread-a","wakes":1,"local":"replied","hub":"room_acked"},{"id":"5a772e25-fb4d-41d3-8fb0-31c05f3f50b4","thread":"external:muse:local","wakes":0,"local":"replied","hub":"fetched"},{"id":"602aa4a9-367a-4a5c-ae07-22bb1ccb730d","thread":"external:muse:local","wakes":0,"local":"fetched_by_agent","hub":"fetched"}]}
+✔ C3 入列、投遞未讀、已讀未確認三個時點重啟，重播與 ACK 正確 (172.4855ms)
+ℹ {"label":"enqueued-restart","cursor":"","rows":[{"id":"4e10adaa-e600-41c5-a10a-b1c32b8f3ad3","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"}]}
+ℹ {"label":"delivered-unread-restart","cursor":"c1","rows":[{"id":"4e10adaa-e600-41c5-a10a-b1c32b8f3ad3","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+ℹ {"label":"read-unacked-restart","cursor":"c1","rows":[{"id":"4e10adaa-e600-41c5-a10a-b1c32b8f3ad3","thread":"thread-a","wakes":1,"local":"fetched_by_agent","hub":"room_acked"}]}
+✔ C4 codex queue 進行中被強制終止，重啟後信件可追回且不重送 (385.8955ms)
+ℹ {"label":"killed-during-queue","cursor":"c1","rows":[{"id":"c05c5aca-a7c8-4c34-a786-b1d26846be98","thread":"thread-a","wakes":1,"local":"queued","hub":"fetched"}]}
+✔ C5 換綁、舊 Thread 結束與重送交錯，舊信仍屬舊收件者 (113.7167ms)
+ℹ {"label":"old-thread-gone","cursor":"c2","rows":[{"id":"5c69a861-e27c-5f55-0049-844ce27a6905","thread":"thread-a","wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"5ed3ed96-84b1-4c93-8603-48a95396e06f","thread":"thread-b","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+ℹ {"label":"old-thread-resumed","cursor":"c2","rows":[{"id":"5c69a861-e27c-5f55-0049-844ce27a6905","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"5ed3ed96-84b1-4c93-8603-48a95396e06f","thread":"thread-b","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+missing on hub 85d11c96-49b2-470e-a578-e6ed0385b9e9
+missing on hub 2b1fbd02-18ad-492d-8ee2-4e257f57143b
+✔ C6 Hub 查無某信時不卡住其他收件，資料回來後接續確認與回覆 (217.9583ms)
+ℹ {"label":"missing-after-delivery","cursor":"c2","rows":[{"id":"85d11c96-49b2-470e-a578-e6ed0385b9e9","thread":"thread-a","wakes":1,"local":"replied","hub":null},{"id":"3cb706ce-3c3f-4d7f-870c-36201248770c","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"6f0b050f-038e-4159-ad70-3ba2bb5094c0","thread":"external:muse:local","wakes":0,"local":"accepted_by_transport","hub":null}]}
+ℹ {"label":"restored-after-delivery","cursor":"c2","rows":[{"id":"85d11c96-49b2-470e-a578-e6ed0385b9e9","thread":"thread-a","wakes":1,"local":"replied","hub":"room_acked"},{"id":"3cb706ce-3c3f-4d7f-870c-36201248770c","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"6f0b050f-038e-4159-ad70-3ba2bb5094c0","thread":"external:muse:local","wakes":0,"local":"fetched_by_agent","hub":"fetched"}]}
+ℹ {"label":"missing-before-delivery","cursor":"c5","rows":[{"id":"2b1fbd02-18ad-492d-8ee2-4e257f57143b","thread":"thread-a","wakes":0,"local":null,"hub":null},{"id":"2131f8ab-35eb-497b-bf89-c3465fbd113e","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+ℹ {"label":"restored-before-delivery","cursor":"c5","rows":[{"id":"2b1fbd02-18ad-492d-8ee2-4e257f57143b","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"2131f8ab-35eb-497b-bf89-c3465fbd113e","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+✔ C4b 舊版遺留、已過期或 Hub 不可達時，中斷副本仍會釋回 (124.366ms)
+ℹ {"label":"released-while-hub-down","cursor":"c3","rows":[{"id":"453c7627-be19-4ff8-9c04-5b9524f9fe47","thread":"thread-a","wakes":1,"local":"fetched_by_agent","hub":"offline"},{"id":"bac38710-1dbf-4981-859d-fece3ad61232","thread":"thread-a","wakes":1,"local":"queued","hub":"offline"},{"id":"aac0d600-d123-4d76-8f4b-36a634115b2c","thread":"thread-a","wakes":1,"local":"queued","hub":"offline"}]}
+ℹ {"label":"released-after-expiry","cursor":"c3","rows":[{"id":"453c7627-be19-4ff8-9c04-5b9524f9fe47","thread":"thread-a","wakes":1,"local":"fetched_by_agent","hub":"offline"},{"id":"bac38710-1dbf-4981-859d-fece3ad61232","thread":"thread-a","wakes":1,"local":"queued","hub":"offline"},{"id":"aac0d600-d123-4d76-8f4b-36a634115b2c","thread":"thread-a","wakes":1,"local":"queued","hub":"offline"}]}
+✔ C7 Yoda Worker：Hub 中斷與重啟後沿用已落盤回覆，不重跑回合 (123.9392ms)
+ℹ {"label":"yoda","id":"a0753201-3f76-44f6-a937-191718323f81","thread":"ephemeral yoda/codex turn","wakes":1,"receipt":"room_acked","state":{"wakes":[1798039152698],"lastActivity":1798039152698,"cursor":"c1"}}
+✔ C8 同一狀態目錄只允許一個 Worker，持有者被終止後可接手 (375.0589ms)
 ℹ {"label":"worker-lock","second":"WORKER_LOCKED","afterKill":"acquired"}
 {
   "ok": false,
@@ -50,88 +54,88 @@ missing on hub 5ada9066-6279-4e05-9763-c6201aeb63e4
   "retryable": false,
   "error": "Message text cannot be empty."
 }
-✔ Codex remains discoverable and keeps its alias across CLI operations (10199.4729ms)
-✔ hail reg uses the herdr tab name as alias and --force rebuilds it (848.134ms)
-✔ Codex installation preserves existing hooks and uses the hook payload session (11339.8647ms)
-✔ identity precedence: HAIL_SESSION_ID overrides leaked ANTIGRAVITY_AGENTAPI_EXE (3120.6839ms)
-✔ router smart queuing and Loop Guard cap at max_hops (28.6473ms)
-✔ session aliases are globally unique and stable across refreshes (16.2196ms)
-✔ legacy duplicate aliases migrate before the unique index is installed (22.9196ms)
-✔ broadcast fans out locally and blocks ping-pong until a one-time unicast override (34.5168ms)
-✔ send --all-prefix selects live local sessions by case-insensitive alias prefix (891.9146ms)
-✔ send --file preserves UTF-8 multiline bodies and accepts piped stdin (6059.494ms)
-✔ Codex queue accepts the message without trying to resume a second writer (1.3682ms)
-✔ Codex queue acceptance without a running server is retained until the thread is available (0.333ms)
-✔ Codex queue fallback leaves the Hail message queued when the app-server is unavailable (0.2302ms)
-✔ Codex queue acceptance consumes the Hail inbox item without a duplicate workspace send (34.5208ms)
-✔ Codex queue and lifecycle hook do not deliver the same message twice (35.0559ms)
-✔ Codex queue failure releases the message for the next hook drain (35.461ms)
-✔ cross-process watch --once wakes up on inbound CLI ask and replies (4960.2579ms)
-✔ who filters dead PIDs and unregister marks session offline (22.2886ms)
-✔ shouldSkipPiExtension skips print/rpc/subagent/temp sessions (0.5558ms)
-✔ claude-code identity uses CLAUDE_CODE_SESSION_ID and CLAUDE_PID (0.3757ms)
-✔ claude-code adapter install writes user skill and merges hooks without clobbering existing hooks (22.079ms)
-✔ hail hook bridge registers, drains additionalContext, and unregisters (6031.8107ms)
-✔ agy reg persists agentapi endpoint host-file and unreg removes it (2130.7872ms)
-✔ agy deliver pushes via agentapi send-message and consumes inbox, or honestly falls back to queued (32.9277ms)
-✔ agy hook bridge registers on SessionStart, drains via protojson on PreInvocation/Stop, and skips subagents/loops (5090.605ms)
-✔ 歷史別名不可跨 Session 取件，dispatching 結束與舊庫升級會校正未讀 (24.7814ms)
-✔ pi identity prefers the harness session id and reports its source (3.436ms)
-✔ pi identity falls back to orca tab id, then to the host pid (0.5111ms)
-✔ host-file hint supplies the real host pid without scanning the process tree (16.1987ms)
-✔ default alias follows tab renames while --name stays pinned and --reset-name releases it (27.4688ms)
-✔ presence liveness: trusted pids are checked, self pids fall back to the heartbeat TTL (29.344ms)
-✔ legacy <harness>-<pid> session is adopted on stable registration, keeping message links (24.8845ms)
-✔ jcode identity uses JCODE_SESSION and only injects real jcode session keys (0.8061ms)
-✔ jcode identity accepts JCODE_SESSION_ID from newer jcode builds (0.4464ms)
-✔ agy identity prefers HAIL_SESSION_ID then its own conversation id (0.5193ms)
-✔ hail reg is a single idempotent command that reports provenance (4884.4839ms)
-✔ CLI hail install & uninstall for pi supports --dry-run and full cleanup (1577.2558ms)
-✔ CLI hail install & uninstall for agy / antigravity supports --dry-run and alias (1461.1337ms)
-✔ CLI hail install & uninstall for codex preserves existing hooks and supports --dry-run (1153.0666ms)
-✔ CLI hail install & uninstall for claude / claude-code preserves existing settings and supports --dry-run (1165.1499ms)
-✔ CLI hail install migrates legacy hail hooks and uninstall removes them (502.7821ms)
-✔ CLI hail install & uninstall for workspaces returns no-op contract (628.6832ms)
-✔ mcp transport is optional: missing mcp2cli reports unavailable without affecting ssh/via or doctor health (365.4286ms)
-✔ PoC-2: mcp relay polls offline backlog (pointer envelope + DIFC taint), persists cursor, dedupes on replay, and reconnects to catch missed events (1246.0564ms)
-✔ dispatchMessage to an mcp machine uses mcp2cli room_send and enforces loop guard metadata (335.4695ms)
-✔ mcp relay sends room_ack only after fetched_by_agent (hail read / drain --mark-read), not on --peek (2841.1142ms)
-✔ Muse 初始化協商、授權、慢請求與日誌 (401.3259ms)
-✔ Muse 別名、心跳、取件、斷線重送、明確確認與跨信箱隔離 (143.5802ms)
-hop limit 02d71678-f3bf-4787-9e6e-9c386939fc7b
-✔ Muse 喚醒限流、失敗保留與 hop 上限 (134.6737ms)
-✔ hail-main 綁定真實 thread，指標取件後才 ACK，原生 reply 回到 Muse (274.8271ms)
-✔ Cloud Gateway 1.2 冪等、Ask 關聯、未確認分頁及錯誤契約 (112.1295ms)
+✔ Codex remains discoverable and keeps its alias across CLI operations (11762.3344ms)
+✔ hail reg uses the herdr tab name as alias and --force rebuilds it (960.044ms)
+✔ Codex installation preserves existing hooks and uses the hook payload session (9618.3365ms)
+✔ identity precedence: HAIL_SESSION_ID overrides leaked ANTIGRAVITY_AGENTAPI_EXE (2631.719ms)
+✔ router smart queuing and Loop Guard cap at max_hops (26.0775ms)
+✔ session aliases are globally unique and stable across refreshes (13.7753ms)
+✔ legacy duplicate aliases migrate before the unique index is installed (20.8566ms)
+✔ broadcast fans out locally and blocks ping-pong until a one-time unicast override (27.7808ms)
+✔ send --all-prefix selects live local sessions by case-insensitive alias prefix (810.33ms)
+✔ send --file preserves UTF-8 multiline bodies and accepts piped stdin (5653.2884ms)
+✔ Codex queue accepts the message without trying to resume a second writer (0.4908ms)
+✔ Codex queue acceptance without a running server is retained until the thread is available (0.1599ms)
+✔ Codex queue fallback leaves the Hail message queued when the app-server is unavailable (0.1361ms)
+✔ Codex queue acceptance consumes the Hail inbox item without a duplicate workspace send (25.5457ms)
+✔ Codex queue and lifecycle hook do not deliver the same message twice (23.1787ms)
+✔ Codex queue failure releases the message for the next hook drain (23.1559ms)
+✔ cross-process watch --once wakes up on inbound CLI ask and replies (4530.5247ms)
+✔ who filters dead PIDs and unregister marks session offline (45.8418ms)
+✔ shouldSkipPiExtension skips print/rpc/subagent/temp sessions (1.0164ms)
+✔ claude-code identity uses CLAUDE_CODE_SESSION_ID and CLAUDE_PID (0.8371ms)
+✔ claude-code adapter install writes user skill and merges hooks without clobbering existing hooks (39.2887ms)
+✔ hail hook bridge registers, drains additionalContext, and unregisters (6931.6137ms)
+✔ agy reg persists agentapi endpoint host-file and unreg removes it (2880.9634ms)
+✔ agy deliver pushes via agentapi send-message and consumes inbox, or honestly falls back to queued (33.3668ms)
+✔ agy hook bridge registers on SessionStart, drains via protojson on PreInvocation/Stop, and skips subagents/loops (4470.6084ms)
+✔ 歷史別名不可跨 Session 取件，dispatching 結束與舊庫升級會校正未讀 (52.975ms)
+✔ pi identity prefers the harness session id and reports its source (3.3523ms)
+✔ pi identity falls back to orca tab id, then to the host pid (0.5956ms)
+✔ host-file hint supplies the real host pid without scanning the process tree (16.8858ms)
+✔ default alias follows tab renames while --name stays pinned and --reset-name releases it (30.7132ms)
+✔ presence liveness: trusted pids are checked, self pids fall back to the heartbeat TTL (35.2837ms)
+✔ legacy <harness>-<pid> session is adopted on stable registration, keeping message links (34.0271ms)
+✔ jcode identity uses JCODE_SESSION and only injects real jcode session keys (0.7098ms)
+✔ jcode identity accepts JCODE_SESSION_ID from newer jcode builds (0.3153ms)
+✔ agy identity prefers HAIL_SESSION_ID then its own conversation id (0.4331ms)
+✔ hail reg is a single idempotent command that reports provenance (5499.3852ms)
+✔ CLI hail install & uninstall for pi supports --dry-run and full cleanup (1783.6743ms)
+✔ CLI hail install & uninstall for agy / antigravity supports --dry-run and alias (1878.726ms)
+✔ CLI hail install & uninstall for codex preserves existing hooks and supports --dry-run (1437.5ms)
+✔ CLI hail install & uninstall for claude / claude-code preserves existing settings and supports --dry-run (1429.1087ms)
+✔ CLI hail install migrates legacy hail hooks and uninstall removes them (543.8627ms)
+✔ CLI hail install & uninstall for workspaces returns no-op contract (733.3207ms)
+✔ mcp transport is optional: missing mcp2cli reports unavailable without affecting ssh/via or doctor health (352.9665ms)
+✔ PoC-2: mcp relay polls offline backlog (pointer envelope + DIFC taint), persists cursor, dedupes on replay, and reconnects to catch missed events (1287.7291ms)
+✔ dispatchMessage to an mcp machine uses mcp2cli room_send and enforces loop guard metadata (407.8666ms)
+✔ mcp relay sends room_ack only after fetched_by_agent (hail read / drain --mark-read), not on --peek (3183.7374ms)
+✔ Muse 初始化協商、授權、慢請求與日誌 (391.6936ms)
+✔ Muse 別名、心跳、取件、斷線重送、明確確認與跨信箱隔離 (144.6247ms)
+hop limit 72a2929d-31af-4a4e-8ea9-a0d64ad4fefc
+✔ Muse 喚醒限流、失敗保留與 hop 上限 (160.3611ms)
+✔ hail-main 綁定真實 thread，指標取件後才 ACK，原生 reply 回到 Muse (247.5432ms)
+✔ Cloud Gateway 1.2 冪等、Ask 關聯、未確認分頁及錯誤契約 (109.9887ms)
 {
   "ok": false,
   "code": "target_not_found",
   "retryable": false,
   "error": "Target session not found: anyone"
 }
-✔ store migrates legacy sessions table and separates last_seen_at from last_activity_at / current_tool (2474.3385ms)
-✔ hooks, acp-host, and pi bridge update activity states and host transcript_path (99.7604ms)
-✔ workspace readScreen handles herdr, orca terminal (stripping draft), orca chat, and unavailable hosts (3.6806ms)
-✔ harness readTranscript tail-reads last 32KB safely across pi, claude-code, codex, and antigravity (54.1901ms)
-✔ hail peek CLI and peekSession enforce read-only invariants, prompt-injection framing, --screen, and HAIL_PEEK_DISABLE=1 (2839.3906ms)
-✔ splitCommandArgs preserves Windows paths and quoted tokens without shell (3.6309ms)
-✔ machine add/ls/rm and cross-node --via connect ask + NAT relay reply (718.2367ms)
-✔ hail peek machine/agent proxies { op: 'peek' } over --via connect and honors HAIL_PEEK_DISABLE + delegation/role bounds (8450ms)
-✔ openStore handles concurrent cold starts across multiple processes without SQLITE_BUSY (364.4184ms)
-✔ openStore migrates legacy pre-name_base DB concurrently without duplicate ALTER failures (322.5515ms)
-✔ claude-code install includes Stop asyncRewake hook and deliver prefers active waiter (79.4341ms)
-✔ waitForRewake wakes with exit code 2 on message and stands down with 0 when superseded (204.3458ms)
-✔ CLI hail rewake exits 2 with stderr message and exits 0 on SessionEnd supersede (3387.235ms)
-✔ shouldSkipClaudeRewake skips sdk-cli print mode and temp directories (0.5564ms)
-✔ parseDurationMs & parseMacroSteps parse valid formats and reject invalid input (5.0205ms)
-✔ schedules CRUD, CLI add/ls/rm (--no-worker), and SessionEnd hook cancellation (4931.0519ms)
-✔ claimDueSchedules BEGIN IMMEDIATE mutex prevents double-execution across concurrent workers (30.4822ms)
-✔ On-demand Scoped Worker spawns detached, delivers expects_reply=false callback, and exits cleanly (3200.2835ms)
-✔ Scoped Worker cancels active schedules on host death and PID reuse without firing (568.9638ms)
-✔ --if-idle defers execution while working and delivers once idle (18.8651ms)
-✔ PTY multi-step macro rejects unsupported workspaces at creation time (212.7529ms)
-✔ PTY macro defers on user draft, waits for /new readiness before /track-ingest, and aborts on timeout (1.5402ms)
-✔ Real herdr/orca sendPtyInput adapters enforce connected handles & no synthetic spawning (0.5371ms)
-✔ Pi native control relay invokes ctx.newSession() only for self-originated control messages (15.9017ms)
+✔ store migrates legacy sessions table and separates last_seen_at from last_activity_at / current_tool (3324.3648ms)
+✔ hooks, acp-host, and pi bridge update activity states and host transcript_path (151.2349ms)
+✔ workspace readScreen handles herdr, orca terminal (stripping draft), orca chat, and unavailable hosts (3.5185ms)
+✔ harness readTranscript tail-reads last 32KB safely across pi, claude-code, codex, and antigravity (66.4236ms)
+✔ hail peek CLI and peekSession enforce read-only invariants, prompt-injection framing, --screen, and HAIL_PEEK_DISABLE=1 (3349.5642ms)
+✔ splitCommandArgs preserves Windows paths and quoted tokens without shell (8.0375ms)
+✔ machine add/ls/rm and cross-node --via connect ask + NAT relay reply (844.2807ms)
+✔ hail peek machine/agent proxies { op: 'peek' } over --via connect and honors HAIL_PEEK_DISABLE + delegation/role bounds (10216.0018ms)
+✔ openStore handles concurrent cold starts across multiple processes without SQLITE_BUSY (337.6251ms)
+✔ openStore migrates legacy pre-name_base DB concurrently without duplicate ALTER failures (411.5577ms)
+✔ claude-code install includes Stop asyncRewake hook and deliver prefers active waiter (49.394ms)
+✔ waitForRewake wakes with exit code 2 on message and stands down with 0 when superseded (242.4618ms)
+✔ CLI hail rewake exits 2 with stderr message and exits 0 on SessionEnd supersede (3781.5211ms)
+✔ shouldSkipClaudeRewake skips sdk-cli print mode and temp directories (0.6817ms)
+✔ parseDurationMs & parseMacroSteps parse valid formats and reject invalid input (5.3319ms)
+✔ schedules CRUD, CLI add/ls/rm (--no-worker), and SessionEnd hook cancellation (5341.6345ms)
+✔ claimDueSchedules BEGIN IMMEDIATE mutex prevents double-execution across concurrent workers (47.49ms)
+✔ On-demand Scoped Worker spawns detached, delivers expects_reply=false callback, and exits cleanly (3645.9314ms)
+✔ Scoped Worker cancels active schedules on host death and PID reuse without firing (707.8522ms)
+✔ --if-idle defers execution while working and delivers once idle (33.6571ms)
+✔ PTY multi-step macro rejects unsupported workspaces at creation time (242.0547ms)
+✔ PTY macro defers on user draft, waits for /new readiness before /track-ingest, and aborts on timeout (1.6411ms)
+✔ Real herdr/orca sendPtyInput adapters enforce connected handles & no synthetic spawning (0.6138ms)
+✔ Pi native control relay invokes ctx.newSession() only for self-originated control messages (24.6311ms)
 {
   "ok": false,
   "code": "forbidden_role",
@@ -162,24 +166,24 @@ hop limit 02d71678-f3bf-4787-9e6e-9c386939fc7b
     "operation": "peek"
   }
 }
-✔ room isolation blocks cross-room dispatch/drain by default and preserves sender room on CLI send (5024.3918ms)
-✔ writer role allows sending but blocks drain, read, watch, tail, and peek (3332.9128ms)
-✔ DIFC taint propagates on drain/read/peek and blocks @all or uncleared flows until override (7174.384ms)
-✔ parent-child delegation enforces allow_rooms, max_hops cap, and --no-peek (91.2305ms)
-✔ state machine randomized trace tests uphold global unread, deduplication, rewake, alias, and security invariants (3285.6704ms)
-✔ transport registry lists ssh/via/mcp and resolves machines by config (313.002ms)
-✔ store persists queued_at_relay / relayed_at and migrates old databases (37.8384ms)
-✔ transport send enforces loop guard at max_hops and preserves hop/ask metadata (672.7256ms)
-✔ router caps expects_reply at max_hops across --via connect and preserves ask_id/reply_to_id (592.8172ms)
-✔ relay reconnects with exponential backoff, reports health, and healthCheck pings peers (1365.2184ms)
-✔ relay-type machine queues locally (queued_at_relay) and pushes queued_at_relay/relayed_at/hop over relay (641.3009ms)
+✔ room isolation blocks cross-room dispatch/drain by default and preserves sender room on CLI send (6222.1253ms)
+✔ writer role allows sending but blocks drain, read, watch, tail, and peek (3772.9399ms)
+✔ DIFC taint propagates on drain/read/peek and blocks @all or uncleared flows until override (7059.2541ms)
+✔ parent-child delegation enforces allow_rooms, max_hops cap, and --no-peek (26.0248ms)
+✔ state machine randomized trace tests uphold global unread, deduplication, rewake, alias, and security invariants (2911.0958ms)
+✔ transport registry lists ssh/via/mcp and resolves machines by config (317.714ms)
+✔ store persists queued_at_relay / relayed_at and migrates old databases (35.7127ms)
+✔ transport send enforces loop guard at max_hops and preserves hop/ask metadata (604.0901ms)
+✔ router caps expects_reply at max_hops across --via connect and preserves ask_id/reply_to_id (710.288ms)
+✔ relay reconnects with exponential backoff, reports health, and healthCheck pings peers (1714.7864ms)
+✔ relay-type machine queues locally (queued_at_relay) and pushes queued_at_relay/relayed_at/hop over relay (775.354ms)
 {
   "ok": false,
   "code": "forbidden_read",
   "retryable": false,
-  "error": "Caller hail-wt-gateway-lifecycle-64232 is not the recipient of message e2015059-9d85-4fbd-b5e1-eace78a74c93.",
+  "error": "Caller hail-wt-gateway-lifecycle-16676 is not the recipient of message 0095a028-2c0e-4755-a217-d2d4ac40c995.",
   "details": {
-    "message_id": "e2015059-9d85-4fbd-b5e1-eace78a74c93",
+    "message_id": "0095a028-2c0e-4755-a217-d2d4ac40c995",
     "to_session": "s-b",
     "to_name": "bob"
   }
@@ -190,46 +194,46 @@ hop limit 02d71678-f3bf-4787-9e6e-9c386939fc7b
   "retryable": false,
   "error": "Message or broadcast not found: does-not-exist"
 }
-✔ resolveEnvelopeMode defaults short global text to inline and multiline/file/long/room/broadcast to pointer (2.2509ms)
-✔ formatEnvelope requires persisted message_id and sanitizes pointer doorbell tokens (1.0719ms)
-✔ Test-1 layered receipts: pointer codex queue & agy agentapi stop at accepted_by_transport until hail read (51.5532ms)
-✔ Test-2 read recipient authorization & Test-3 CLI hail msg / hail read / JSON errors (3493.889ms)
-✔ Test-4 whoami and doctor are strictly read-only on uninitialized home (2001.4129ms)
-✔ doctor detects pi bridge version drift, legacy hooks, and unread_count mismatch (75.737ms)
-✔ webhook callback limiter enforces a sliding window and deterministic expiration (46.9478ms)
-✔ webhook callback rate limiter migrates legacy fixed-window rows conservatively (30.6318ms)
-✔ webhook HMAC signature signs timestamp+body and rejects tamper/replay (2.0431ms)
-✔ webhook config stores env var names only and resolves auth from env (39.7159ms)
-✔ deliverWebhookMessage maps HTTP responses to accepted_by_transport or failed without leaking secrets (159.6981ms)
-✔ dispatchMessage marks webhook HTTP success as accepted_by_transport and HTTP failure as failed (74.8789ms)
-✔ atomic webhook callback reply claim prevents duplicate dispatch across SQLite connections (63.2548ms)
-✔ PoC-1: hail ask -> signed HTTP webhook POST -> signed callback -> local asker woken with pointer envelope (127.54ms)
-✔ callback endpoint rejects bad signature, stale timestamp, unknown ask and enforces Loop Guard (253.8932ms)
-✔ webhook callback rejects configured remote askers before bypassing local rate limits (66.8542ms)
-✔ filtered callback does not claim or rate-limit an unpersisted reply (40.8604ms)
-✔ callback acknowledgement reports persisted reply separately from failed local wake (40.0142ms)
-✔ startWebhookCallbackServer default wiring serves loopback and closes cleanly (24.8669ms)
-✔ CLI: hail webhook add/ls/rm registers a webhook session and hail ask posts a signed request (4796.9893ms)
-✔ hail ui API keeps an uninitialized HAIL_HOME empty and exposes all routes read-only (191.9357ms)
-✔ hail ui redacts secrets, withholds restricted and labeled bodies, and never mutates sessions (653.7277ms)
-✔ schedules and relay snapshots are feature-detected and projected as metadata only (74.5989ms)
-✔ hail ui protects loopback Host, same-origin, methods, and CSP (24.4522ms)
-✔ hail ui SSE sends a full snapshot and releases closed clients (102.1957ms)
-✔ hail ui rejects a ninth parallel SSE stream (4121.7559ms)
-✔ hail ui CLI starts with --port 0 and prints a usable JSON URL (285.6451ms)
-✔ hail ui CLI rejects non-loopback host and bad interval with exit code 2 (430.8739ms)
-✔ hail ui SSE pushes a messages delta when another process inserts a message (749.3454ms)
-✔ hail ui federated topology reports relay cursors, hub state, cloudbots and relay timeline stages (78.0583ms)
-✔ hail ui SSE emits ping and topology.sources reports machines truthfully (181.7441ms)
-✔ hail ui SSE does not resend topology every tick when relay state has an age_ms field (1761.2685ms)
-✔ workspace detect sets tabName alias and draft_wait capability (2.8695ms)
-✔ herdr tab name resolves from labels.where and becomes the alias (2104.0958ms)
-✔ herdr tab name falls back to terminal id when no name is available (0.2124ms)
-✔ workspace hostWake fallback wakes pull-only harness and updates badge (32.9811ms)
-✔ acp-host startHostWatcher receives messages for HAIL_SESSION_ID without PTY (110.5819ms)
-✔ resolveOrcaBinary prefers native ORCA_BIN, searches PATH, falls back to LocalAppData, and rejects shims (11.7ms)
-✔ parseOrcaTerminalTabName reads visualLayouts tab title instead of terminal process title (1.2068ms)
-✔ resolveOrcaTabName queries native orca terminal/agent list directly without orca-send.mjs (0.75ms)
+✔ resolveEnvelopeMode defaults short global text to inline and multiline/file/long/room/broadcast to pointer (1.5672ms)
+✔ formatEnvelope requires persisted message_id and sanitizes pointer doorbell tokens (1.6867ms)
+✔ Test-1 layered receipts: pointer codex queue & agy agentapi stop at accepted_by_transport until hail read (58.3246ms)
+✔ Test-2 read recipient authorization & Test-3 CLI hail msg / hail read / JSON errors (4208.3745ms)
+✔ Test-4 whoami and doctor are strictly read-only on uninitialized home (2403.0799ms)
+✔ doctor detects pi bridge version drift, legacy hooks, and unread_count mismatch (107.4294ms)
+✔ webhook callback limiter enforces a sliding window and deterministic expiration (31.742ms)
+✔ webhook callback rate limiter migrates legacy fixed-window rows conservatively (54.0128ms)
+✔ webhook HMAC signature signs timestamp+body and rejects tamper/replay (2.5472ms)
+✔ webhook config stores env var names only and resolves auth from env (45.2577ms)
+✔ deliverWebhookMessage maps HTTP responses to accepted_by_transport or failed without leaking secrets (198.0003ms)
+✔ dispatchMessage marks webhook HTTP success as accepted_by_transport and HTTP failure as failed (80.3403ms)
+✔ atomic webhook callback reply claim prevents duplicate dispatch across SQLite connections (66.1143ms)
+✔ PoC-1: hail ask -> signed HTTP webhook POST -> signed callback -> local asker woken with pointer envelope (135.902ms)
+✔ callback endpoint rejects bad signature, stale timestamp, unknown ask and enforces Loop Guard (242.3977ms)
+✔ webhook callback rejects configured remote askers before bypassing local rate limits (70.1788ms)
+✔ filtered callback does not claim or rate-limit an unpersisted reply (49.0094ms)
+✔ callback acknowledgement reports persisted reply separately from failed local wake (39.4835ms)
+✔ startWebhookCallbackServer default wiring serves loopback and closes cleanly (25.4986ms)
+✔ CLI: hail webhook add/ls/rm registers a webhook session and hail ask posts a signed request (5782.8567ms)
+✔ hail ui API keeps an uninitialized HAIL_HOME empty and exposes all routes read-only (392.594ms)
+✔ hail ui redacts secrets, withholds restricted and labeled bodies, and never mutates sessions (579.7781ms)
+✔ schedules and relay snapshots are feature-detected and projected as metadata only (98.8994ms)
+✔ hail ui protects loopback Host, same-origin, methods, and CSP (40.3558ms)
+✔ hail ui SSE sends a full snapshot and releases closed clients (117.7587ms)
+✔ hail ui rejects a ninth parallel SSE stream (4141.1661ms)
+✔ hail ui CLI starts with --port 0 and prints a usable JSON URL (307.8505ms)
+✔ hail ui CLI rejects non-loopback host and bad interval with exit code 2 (519.4032ms)
+✔ hail ui SSE pushes a messages delta when another process inserts a message (835.4706ms)
+✔ hail ui federated topology reports relay cursors, hub state, cloudbots and relay timeline stages (100.6102ms)
+✔ hail ui SSE emits ping and topology.sources reports machines truthfully (198.9768ms)
+✔ hail ui SSE does not resend topology every tick when relay state has an age_ms field (1824.3868ms)
+✔ workspace detect sets tabName alias and draft_wait capability (2.1542ms)
+✔ herdr tab name resolves from labels.where and becomes the alias (2321.217ms)
+✔ herdr tab name falls back to terminal id when no name is available (0.2661ms)
+✔ workspace hostWake fallback wakes pull-only harness and updates badge (32.2944ms)
+✔ acp-host startHostWatcher receives messages for HAIL_SESSION_ID without PTY (116.3834ms)
+✔ resolveOrcaBinary prefers native ORCA_BIN, searches PATH, falls back to LocalAppData, and rejects shims (10.6872ms)
+✔ parseOrcaTerminalTabName reads visualLayouts tab title instead of terminal process title (0.9726ms)
+✔ resolveOrcaTabName queries native orca terminal/agent list directly without orca-send.mjs (0.7225ms)
 ℹ tests 150
 ℹ suites 0
 ℹ pass 150
@@ -237,4 +241,4 @@ hop limit 02d71678-f3bf-4787-9e6e-9c386939fc7b
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 51286.8151
+ℹ duration_ms 50961.441
