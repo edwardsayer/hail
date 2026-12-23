@@ -7,6 +7,7 @@ specs:
   - specs/proposals/cloud-relay-and-mcp-federation-proposal.md
   - specs/proposals/peer-inspection-and-activity-proposal.md
 history:
+  - "2026-12-23: 接續 Muse 1.2，規劃 Gateway、VPS 與診斷"
   - "2026-12-17: 依 track-plan 建立 remote 軌，承接跨網聯邦傳輸、雲端中繼郵局與 MCP Hub 路線"
   - "2026-12-17: remote.transport-abstraction 完成並歸檔（merge e3f4a6e）"
   - "2026-12-17: remote.mcp2cli-transport 完成並歸檔（merge ef1c130）"
@@ -18,10 +19,10 @@ history:
 ## 0. 預設工作目錄（stage 可覆寫）
 | 項目 | 內容 |
 |---|---|
-| 路徑 | `D:\GitDev\hail` |
+| 路徑 | `D:\GitDev\cortex\hail` |
 | 分支 | `master` |
-| 產品 repo | `D:\GitDev\hail` |
-| 規劃根 | `D:\GitDev\hail\dev` |
+| 產品 repo | `D:\GitDev\cortex\hail` |
+| 規劃根 | `D:\GitDev\cortex\hail\dev` |
 
 ## 1. 目標
 將 `src/remote/` 的單一 `ssh`/`via` stdio NDJSON 管道升級為可插拔的 **`Transport Adapter`（`ssh` | `via` | `mcp`）**，以**單一選配 Local Gateway** 統一持有對外長連線與 `mcp2cli` 游標續傳（本機互敲維持無 Daemon 直連 SQLite WAL），並落地 Always-on 雲端中繼郵局（MCP `2026-07-28` Hub / `cli2mcp`），達成筆電關機離線暫存、跨網 Loop Guard 與跨機唯讀觀測。
@@ -30,6 +31,9 @@ history:
 <!-- 只列全部未歸檔及最近一次 finalize 歸檔批次；下一批歸檔替換上一批列，原件保留 archive。TRACK 不另加輪次記錄章節。 -->
 | stage | 說明 |
 |---|---|
+| [remote.gateway-lifecycle](STAGE-remote.gateway-lifecycle.md) | Gateway 故障恢復與收件一致性 |
+| [remote.vps-native-session](STAGE-remote.vps-native-session.md) | Yoda 持續性 Agent Session |
+| [remote.delivery-observability](STAGE-remote.delivery-observability.md) | 跨主機投遞與延遲診斷 |
 | `remote.cloud-relay-hub` | （2026-12-17 已完成並歸檔）Always-on 雲端中繼郵局（Route 3A Node VPS `hail-hub`：MCP `2026-07-28` + `Events` SEP-3415 + `Tasks` + Webhook Ingress + `cli2mcp`） |
 
 ## 限制
