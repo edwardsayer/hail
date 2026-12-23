@@ -198,6 +198,7 @@ test("C4 codex queue 進行中被強制終止，重啟後信件可追回且不�
   t.after(() => child.kill("SIGKILL"));
   const [line] = await once(createInterface({ input: child.stdout }), "line");
   assert.equal(line, "dispatching");
+  f.wakes.push({ thread: "thread-a", id });
   const closed = once(child, "close");
   child.kill("SIGKILL");
   await closed;
@@ -208,7 +209,7 @@ test("C4 codex queue 進行中被強制終止，重啟後信件可追回且不�
   await worker.poll();
   await worker.poll();
   await f.record("killed-during-queue", [id]);
-  assert.equal(f.wakes.length, 0, "無法確認 queue 是否接受，不得再次喚醒");
+  assert.equal(f.wakes.length, 1, "無法確認 queue 是否接受，不得再次喚醒");
   assert.equal(await f.receipt(id), "fetched", "未讀不可 ACK");
   const hook = runHook(f.store, f.agent("thread-a"), { event: "PostToolUse" });
   assert.deepEqual(hook.messages.map(m => m.message_id), [id]);
@@ -243,33 +244,74 @@ test("C5 換綁、舊 Thread 結束與重送交錯，舊信仍屬舊收件者", 
   await f.record("old-thread-resumed", [old, fresh]);
 });
 
-test("C6 Hub 上已不存在的訊息不得卡住其他收件與回覆", async t => {
+test("C6 Hub 查無某信時不卡住其他收件，資料回來後接續確認與回覆", async t => {
   const f = await fixture(t);
   f.online("thread-a");
   const worker = f.start();
   const [gone] = await send(f, 1);
   await worker.poll();
   await f.read(gone);
+  const answer = (await f.reply(gone)).message_id;
+  const row = f.db().prepare("SELECT * FROM hub_messages WHERE message_id=?").get(gone);
+  const restore = r => f.db().prepare(`INSERT INTO hub_messages (${Object.keys(r)}) VALUES (${Object.keys(r).map(() => "?")})`)
+    .run(...Object.values(r));
+  const remove = id => f.db().prepare("DELETE FROM hub_messages WHERE message_id=?").run(id);
   const [kept] = await send(f, 1);
-  f.db().prepare("DELETE FROM hub_messages WHERE message_id=?").run(gone);
+  remove(gone);
   await worker.poll();
   await worker.poll();
   assert.equal(await f.receipt(kept), "fetched");
+  assert.equal(getMessage(f.store.db, answer).read_at, null, "原信不在 Hub 時回覆留在本機");
+  assert.ok(f.disk().routes[gone].missing);
+  await f.record("missing-after-delivery", [gone, kept, answer]);
+  restore(row);
+  await worker.poll();
+  assert.equal(await f.receipt(gone), "room_acked");
+  assert.deepEqual((await f.inbox()).map(m => m.id), [answer]);
 
-  // 尚未投遞就消失
+  // 尚未投遞就查無
   f.offline("thread-a");
   f.advance(60001);
   const [lost, next] = await send(f, 2);
-  let bound = "thread-b";
   f.online("thread-b");
-  const rebinding = f.start({ binding: () => bound });
+  const rebinding = f.start({ binding: () => "thread-b" });
   await rebinding.poll();
-  f.db().prepare("DELETE FROM hub_messages WHERE message_id=?").run(lost);
+  const pending = f.db().prepare("SELECT * FROM hub_messages WHERE message_id=?").get(lost);
+  remove(lost);
   f.online("thread-a");
   await rebinding.poll();
   assert.equal(await f.receipt(next), "fetched");
-  assert.equal(f.disk().waiting[lost], undefined);
-  await f.record("missing-on-hub", [gone, kept, lost, next]);
+  assert.ok(f.disk().waiting[lost].missing);
+  await f.record("missing-before-delivery", [lost, next]);
+  restore(pending);
+  await rebinding.poll();
+  assert.equal(await f.receipt(lost), "fetched");
+  assert.equal(getMessage(f.store.db, lost).to_session, "thread-a");
+});
+
+test("C4b 舊版遺留、已過期或 Hub 不可達時，中斷副本仍會釋回", async t => {
+  const f = await fixture(t);
+  f.online("thread-a");
+  const ids = await send(f, 3);
+  await f.start().poll();
+  const stick = () => {
+    for (const id of ids) f.store.db.prepare("UPDATE messages SET delivery_status='dispatching' WHERE message_id=?").run(id);
+  };
+  const statuses = () => ids.map(id => getMessage(f.store.db, id).delivery_status);
+  const hooked = () => runHook(f.store, f.agent("thread-a"), { event: "PostToolUse" }).messages.map(m => m.message_id);
+
+  // 舊版重啟後把中斷項移到 routes；Hub 又連不上
+  stick();
+  await f.down();
+  await assert.rejects(f.start().poll());
+  assert.deepEqual(statuses(), ["queued", "queued", "queued"]);
+  // 超過有效期後檢查點已無此項
+  stick();
+  f.advance(8 * 24 * 60 * 60 * 1000);
+  await f.start().poll().catch(() => {});
+  assert.deepEqual(statuses(), ["queued", "queued", "queued"]);
+  assert.deepEqual(hooked().sort(), [...ids].sort());
+  assert.equal(f.wakes.length, 3, "釋回不重新喚醒");
 });
 
 test("C7 Yoda Worker：Hub 中斷與重啟後沿用已落盤回覆，不重跑回合", async t => {
@@ -291,7 +333,8 @@ test("C7 Yoda Worker：Hub 中斷與重啟後沿用已落盤回覆，不重跑�
   assert.equal(turns, 1);
   assert.deepEqual((await f.inbox()).map(m => m.text), ["turn 1"]);
   assert.equal(await f.receipt(id), "room_acked");
-  t.diagnostic(JSON.stringify({ label: "yoda", id, turns, state: JSON.parse(disk) }));
+  t.diagnostic(JSON.stringify({ label: "yoda", id, thread: "ephemeral yoda/codex turn", wakes: turns,
+    receipt: await f.receipt(id), state: JSON.parse(disk) }));
 });
 
 test("C8 同一狀態目錄只允許一個 Worker，持有者被終止後可接手", async t => {
@@ -315,4 +358,19 @@ test("C8 同一狀態目錄只允許一個 Worker，持有者被終止後可接�
   child.kill("SIGKILL");
   await closed;
   acquireWorkerLock()();
+
+  // runWorker 執行期間持續持鎖。子行程以替身 fetch 模擬 Hub 不可達，不連任何埠。
+  const running = spawn(process.execPath, ["--input-type=module", "-e",
+    `globalThis.fetch = async () => { console.log("polling"); throw Error("offline"); };
+     const { runWorker } = await import(${JSON.stringify(moduleUrl)});
+     await runWorker("yoda/codex", { credential: "unused" });`],
+    { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+  t.after(() => running.kill("SIGKILL"));
+  await once(createInterface({ input: running.stdout }), "line");
+  assert.throws(acquireWorkerLock, { code: "WORKER_LOCKED" });
+  const stopped = once(running, "close");
+  running.kill("SIGKILL");
+  await stopped;
+  acquireWorkerLock()();
+  t.diagnostic(JSON.stringify({ label: "worker-lock", second: "WORKER_LOCKED", afterKill: "acquired" }));
 });

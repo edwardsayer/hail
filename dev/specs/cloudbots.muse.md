@@ -115,9 +115,9 @@ Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的�
 
 實作：`src/hub/session-gateway.mjs`、`src/hub/muse-worker.mjs`。驗收：`test/gateway-lifecycle.test.mjs`。
 
-- 同一狀態目錄只允許一個 Worker。Worker 持有 muse-worker.lock 的作業系統鎖，第二個實例以 `WORKER_LOCKED` 結束，行程終止即釋放。不同工作目錄不共用鎖，仍須遵守每個地址僅啟動一個收件程式。舊版程式不認此鎖，升級前先停止。
-- Gateway 在 codex queue 途中被終止時，本機副本停在 `dispatching`。下次輪詢釋回未讀，不重新喚醒，回條 `receipt_detail` 記 `gateway interrupted during codex queue; not re-sent`。
-- Hub 回 `message_not_found` 的單筆不再中斷整輪：尚未投遞者移出佇列，已讀待確認者視為無可確認，回覆照常轉送。事件以 `missing on hub <id>` 寫到 stderr；Windows 登入工作不保存 stderr。
+- 同一狀態目錄只允許一個 Worker。Worker 持有 muse-worker.lock 的作業系統鎖，第二個實例以 `WORKER_LOCKED` 結束，行程終止即釋放。不同工作目錄不共用鎖，仍須遵守每個地址僅啟動一個收件程式。舊版程式不認此鎖，升級與回退前都要先停止另一版。
+- Gateway 在 codex queue 途中被終止時，本機副本停在 `dispatching`。每輪輪詢在呼叫 Hub 之前將其釋回未讀（含舊版遺留及已過期者），不重新喚醒，回條 `receipt_detail` 記 `gateway interrupted during codex queue; not re-sent`。
+- Hub 回 `message_not_found` 的單筆不中斷整輪。項目保留到過期並每輪重試，muse-worker.json 對應項記 `missing` 時間；已讀待確認者的回覆一併留在本機。Hub 資料回來後接續投遞、確認與轉送。stderr 另寫一次 `missing on hub <id>`。
 
 無法確認是否已執行的狀態與恢復方式：
 
@@ -125,6 +125,7 @@ Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的�
 |---|---|---|
 | queue 途中被終止，Codex 可能已收到指標 | 本機未讀、Hub `fetched`、回條含 `gateway interrupted` | Codex 下次 Hook 補收，或 `hail inbox`、`hail read <id>`。回覆前以 `hail msg <id>` 檢查是否回過 |
 | queue 已接受但 Thread 未執行 | 本機未讀、`accepted_by_transport`，Hub `fetched` | 在原 Thread 執行 `hail read <id>` |
+| Hub 查無原信 | muse-worker.json 對應項有 `missing`，回覆停在本機 `queued` | 確認 Gateway 連到正確的 Hub 資料。原信確實遺失時，過期後移除，由寄件者重寄 |
 | 原收件 Thread 已結束 | Hub 未確認，muse-worker.json 的 `waiting` 保留原 owner | 恢復原 Thread。超過訊息有效期（預設 7 天）即移除，由寄件者重寄 |
 | VPS Worker 完成模型回合、尚未保存回覆時被終止 | Hub `fetched`、無回覆 | 重啟後重跑一次唯讀回合，回覆 ID 固定，Hub 只保留一筆 |
 | 任一端離線超過訊息有效期 | Hub 已清除該筆 | 無法追回，由寄件者重寄 |

@@ -1,0 +1,2 @@
+{"case":"two yoda workers","turns":2}
+{"case":"two local workers rebinding","staleWorkerErrors":["Session dispatch failed","Session dispatch failed"]}

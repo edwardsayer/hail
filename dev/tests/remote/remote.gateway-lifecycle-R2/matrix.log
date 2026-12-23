@@ -1,0 +1,33 @@
+✔ C1 Gateway 離線時 Muse 寄信，恢復後逐筆投遞一次且未讀不 ACK (275.0726ms)
+ℹ {"label":"gateway-offline","cursor":"","rows":[{"id":"2f2bc4cf-a8cc-448b-a19c-ec75c09e39f3","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"f97faf1d-9bcd-40bb-bd45-0818bb7fc4c4","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"80231f4e-bae7-4157-8f05-77f5accc1fc4","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"da6bc0ca-00df-42d0-b672-523ba13ada8e","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"86d83ad9-eefd-4d57-9d9c-0fb68e2741bf","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"}]}
+ℹ {"label":"recovered","cursor":"c5","rows":[{"id":"2f2bc4cf-a8cc-448b-a19c-ec75c09e39f3","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"f97faf1d-9bcd-40bb-bd45-0818bb7fc4c4","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"80231f4e-bae7-4157-8f05-77f5accc1fc4","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"da6bc0ca-00df-42d0-b672-523ba13ada8e","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"86d83ad9-eefd-4d57-9d9c-0fb68e2741bf","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+✔ C2 VPS 離線時本機回覆保留，恢復後只送達一次；回應遺失與 Muse 重送不重複 (171.7769ms)
+ℹ {"label":"vps-offline","cursor":"c1","rows":[{"id":"477714c5-718b-4796-8277-3e41cca098ef","thread":"thread-a","wakes":1,"local":"replied","hub":"offline"},{"id":"2013b9d3-f5fd-4ac5-9fba-11a1911deee4","thread":"external:muse:local","wakes":0,"local":"accepted_by_transport","hub":"offline"}]}
+ℹ {"label":"vps-recovered","cursor":"c1","rows":[{"id":"477714c5-718b-4796-8277-3e41cca098ef","thread":"thread-a","wakes":1,"local":"replied","hub":"room_acked"},{"id":"2013b9d3-f5fd-4ac5-9fba-11a1911deee4","thread":"external:muse:local","wakes":0,"local":"replied","hub":"fetched"},{"id":"2abe82bc-d363-42d0-a579-d92743fbfaad","thread":"external:muse:local","wakes":0,"local":"fetched_by_agent","hub":"fetched"}]}
+✔ C3 入列、投遞未讀、已讀未確認三個時點重啟，重播與 ACK 正確 (120.9981ms)
+ℹ {"label":"enqueued-restart","cursor":"","rows":[{"id":"fef0442d-1ee9-441b-8417-5f7ffa712ca3","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"}]}
+ℹ {"label":"delivered-unread-restart","cursor":"c1","rows":[{"id":"fef0442d-1ee9-441b-8417-5f7ffa712ca3","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+ℹ {"label":"read-unacked-restart","cursor":"c1","rows":[{"id":"fef0442d-1ee9-441b-8417-5f7ffa712ca3","thread":"thread-a","wakes":1,"local":"fetched_by_agent","hub":"room_acked"}]}
+✔ C4 codex queue 進行中被強制終止，重啟後信件可追回且不重送 (333.582ms)
+ℹ {"label":"killed-during-queue","cursor":"c1","rows":[{"id":"bb17550d-fa74-4884-950e-fab1cc3e01fd","thread":"thread-a","wakes":1,"local":"queued","hub":"fetched"}]}
+✔ C5 換綁、舊 Thread 結束與重送交錯，舊信仍屬舊收件者 (101.0416ms)
+ℹ {"label":"old-thread-gone","cursor":"c2","rows":[{"id":"5c69a861-e27c-5f55-0049-844ce27a6905","thread":"thread-a","wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"3ec72855-0b34-4e48-953b-fce250e44438","thread":"thread-b","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+ℹ {"label":"old-thread-resumed","cursor":"c2","rows":[{"id":"5c69a861-e27c-5f55-0049-844ce27a6905","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"3ec72855-0b34-4e48-953b-fce250e44438","thread":"thread-b","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+missing on hub ae2450d2-af8a-41be-9bed-c12313736d36
+missing on hub 29a9ef22-ddc6-4ec3-9e8f-8915fd955d17
+✔ C6 Hub 查無某信時不卡住其他收件，資料回來後接續確認與回覆 (295.6144ms)
+ℹ {"label":"missing-after-delivery","cursor":"c2","rows":[{"id":"ae2450d2-af8a-41be-9bed-c12313736d36","thread":"thread-a","wakes":1,"local":"replied","hub":null},{"id":"5c747a18-768d-4da6-8b3f-57efa63601d7","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"45cc25a5-de48-438f-9ad9-42d96a0b2cd2","thread":"external:muse:local","wakes":0,"local":"accepted_by_transport","hub":null}]}
+ℹ {"label":"missing-before-delivery","cursor":"c5","rows":[{"id":"29a9ef22-ddc6-4ec3-9e8f-8915fd955d17","thread":"thread-a","wakes":0,"local":null,"hub":null},{"id":"0ed7bb94-bc09-4c56-b22d-0ff34c9959b3","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+✔ C4b 舊版遺留、已過期或 Hub 不可達時，中斷副本仍會釋回 (545.2449ms)
+✔ C7 Yoda Worker：Hub 中斷與重啟後沿用已落盤回覆，不重跑回合 (345.8741ms)
+ℹ {"label":"yoda","id":"4ac8b6fb-854e-4588-b520-a4483dd066f2","thread":"ephemeral yoda/codex turn","wakes":1,"receipt":"room_acked","state":{"wakes":[1798038640648],"lastActivity":1798038640648,"cursor":"c1"}}
+✔ C8 同一狀態目錄只允許一個 Worker，持有者被終止後可接手 (348.915ms)
+ℹ {"label":"worker-lock","second":"WORKER_LOCKED","afterKill":"acquired"}
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2757.2424
