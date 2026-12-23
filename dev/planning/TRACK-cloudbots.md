@@ -27,11 +27,8 @@ history:
 ## 2. Stage 清單
 | stage | 說明 |
 |---|---|
-| `cloudbots.openai-dot-mcp-events` | （2026-12-19 完成並歸檔，master merge `a74f84e`）OpenAI Dot Remote MCP `2026-07-28` `MCP Events`、Pointer 門鈴／Fetch-by-ID／room_ack／逐筆 cursor checkpoint；獨立盲審 R3 PASS |
-| `cloudbots.claude-duet-mcp-tasks` | （2026-12-19 完成並歸檔，master merge `a74f84e`）Claude Duet `MCP Tasks` 長等待與續接迴圈、原子 claim、terminal 狀態不變式、hop 下限；獨立盲審 R4 PASS-with-risk，使用者已核准 |
-| `cloudbots.muse-bot-bridge` | （2026-12-19 完成並歸檔，master merge `a74f84e`）Muse 外層零推論輪詢／Webhook 雙模橋接／wake-rate cap；獨立盲審 R2 PASS-with-risk，使用者已核准 |
-| cloudbots.gateway-reliability | Gateway 續傳、Session 綁定與去重 |
-| cloudbots.mcp-12 | 共用通訊欄位、錯誤及 Muse 實機回歸 |
+| [cloudbots.gateway-reliability](../archive/stages/STAGE-cloudbots.gateway-reliability.md) | 已完成並歸檔， Gateway 續傳、Session 綁定與去重 |
+| [cloudbots.mcp-12](../archive/stages/STAGE-cloudbots.mcp-12.md) | 已完成並歸檔， 共用通訊欄位、錯誤及 Muse 實機回歸 |
 
 ## 限制
 - 所有外部雲端 Bot 傳入本機的訊息一律視同不可信／跨信任邊界來源，必須經 Pointer Envelope 門鈴與 `core.security-difc-governance` 規則管控，禁止直接作為未隔離的終端指令注入。
