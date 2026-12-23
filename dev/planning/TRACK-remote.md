@@ -7,6 +7,7 @@ specs:
   - specs/proposals/cloud-relay-and-mcp-federation-proposal.md
   - specs/proposals/peer-inspection-and-activity-proposal.md
 history:
+  - "2026-12-23: remote.gateway-lifecycle 完成歸檔（merge 6dfd15d）"
   - "2026-12-23: 接續 Muse 1.2，規劃 Gateway、VPS 與診斷"
   - "2026-12-17: 依 track-plan 建立 remote 軌，承接跨網聯邦傳輸、雲端中繼郵局與 MCP Hub 路線"
   - "2026-12-17: remote.transport-abstraction 完成並歸檔（merge e3f4a6e）"
@@ -31,10 +32,9 @@ history:
 <!-- 只列全部未歸檔及最近一次 finalize 歸檔批次；下一批歸檔替換上一批列，原件保留 archive。TRACK 不另加輪次記錄章節。 -->
 | stage | 說明 |
 |---|---|
-| [remote.gateway-lifecycle](STAGE-remote.gateway-lifecycle.md) | Gateway 故障恢復與收件一致性 |
+| [remote.gateway-lifecycle](../archive/stages/STAGE-remote.gateway-lifecycle.md) | （2026-12-23 已完成並歸檔）Gateway 故障恢復與收件一致性 |
 | [remote.vps-native-session](STAGE-remote.vps-native-session.md) | Yoda 持續性 Agent Session |
 | [remote.delivery-observability](STAGE-remote.delivery-observability.md) | 跨主機投遞與延遲診斷 |
-| `remote.cloud-relay-hub` | （2026-12-17 已完成並歸檔）Always-on 雲端中繼郵局（Route 3A Node VPS `hail-hub`：MCP `2026-07-28` + `Events` SEP-3415 + `Tasks` + Webhook Ingress + `cli2mcp`） |
 
 ## 限制
 - 本機 Agent 側嚴禁改走 `.mcp.json` 常駐連線；`mcp2cli` 必須作為選配的外部 CLI Transport，未安裝時不得影響本機 SQLite 與 `ssh`/`via` 功能。
