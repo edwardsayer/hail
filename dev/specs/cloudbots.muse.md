@@ -98,3 +98,13 @@ MCP 初始化支援 2025-11-25、2025-06-18、2025-03-26、2024-11-05。未知�
 ### VPS hail-yoda
 
 執行 node src/hub/muse-worker.mjs yoda/codex，連線至 127.0.0.1:18941。短 PING 走橋接回覆，其他訊息使用獨立唯讀 Codex 回合。回覆寫入 Hub 後才確認原件。失敗保留游標，長時間模型失敗會阻塞該地址後續訊息。
+
+## Gateway 共用協定 1.2（2026-12-23）
+
+Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的參數進入 sendCloudMessage。供應商的驗證、事件或任務協議、身分對應和收件範圍由雲端 Adapter 決定。Hub 維護訊息、事件、回條、任務與心跳。Session Gateway 以 channel 注入收件人檢查、投遞函式與外部資訊流標籤。Agent 和 Workspace Adapter 分別處理推論端與宿主的喚醒、能力及備援。VPS 獨立推論模式仍是專用 Worker，尚未改成持續性 Session。
+
+- hail_send 支援 expects_reply（新訊息預設 true，回覆預設 false）、ask_id（英數、底線、連字號，最長 96，回傳帶 muse: 前綴）與 idempotency_key（最長 128）。同發件者在 Hub 保留期間重送同鍵會沿用原 ID。改變內容或目標回 -32009。新請求不得重用既有任務 ID。
+- hail_inbox 的 unacked_only 預設 false。設為 true 時先排除已確認項，再分頁。補查未確認請從起點查起。hail_presence 的 last_activity_at 取自工作階段或處理紀錄，與心跳 last_seen_at 分開，未知為 null。
+- 已授權的 JSON-RPC 操作錯誤包含 code、message、data.retryable、data.request_id。初始化版本沿用協商，未知版本可回支援版本。HTTP 驗證失敗仍用狀態碼。
+- 指標已被 Codex queue 接受時 Hook 不再自動讀取，須由 hail read 明確取件。Queue 未接受仍可由 Hook 補收。已接受但未執行的訊息保留在本機未讀。
+- 以 node bin/hail-gateway.mjs bind [完整 Thread ID] 建立或更新目前使用者的 ~/.hail/gateway/binding.json。不給 ID 時使用 CODEX_THREAD_ID。舊訊息仍由原收件 Session 回覆，新訊息依新綁定。請保留同目錄的 muse-worker.json。執行 node bin/hail-gateway.mjs run yoda@yoda 或用 bin/install-gateway.ps1 安裝 Windows 使用者登入工作 Hail-Local-Gateway，兩者擇一。SSH 以現有使用者設定登入並讀取測試部署目錄的私有憑證，失敗五秒後重連。登入工作用 Start-ScheduledTask 啟動，Stop-ScheduledTask 停止。不得同時執行舊的手動轉送及 Worker。

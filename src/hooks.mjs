@@ -102,7 +102,7 @@ export function runHook(
   const currentSession = getSession(store.db, identity.session_id);
   const messages =
     DRAIN_EVENTS.has(event) && currentSession?.role !== "writer"
-      ? drainInbox(store, identity, { markRead: true })
+      ? drainInbox(store, identity, { markRead: true, skipQueuedPointers: currentSession?.harness === 'codex' })
       : [];
   return { event, messages, context: formatHookContext(messages), registered, unregistered: false, activity };
 }

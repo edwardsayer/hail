@@ -369,3 +369,6 @@ sequenceDiagram
 - Router 記錄每個收件者尚未明確處理的廣播來源。接收 session 對來源 session 的未連結 outbound，以及任何再廣播，預設回傳 `{filtered:true, reason:"broadcast_ping_pong_blocked"}` 且不寫 message。只有 `--allow-broadcast-reply <broadcast_id>` 可解除該一筆抑制，且只能單播給原發者；此選項不能與 `@all` 或 prefix fan-out 混用。這讓 router 能以來源 metadata 強制攔截，而不依賴模型自行遵守 skill。
 
 以上契約已落地於 CLI、SQLite store、Router 與 User-level Skill。V1 廣播只包含本機在線 registry session；尚未交換遠端 presence，因此不宣稱支援遠端自動 fan-out。
+
+### 2026-12-23：Gateway 與 Adapter 邊界
+共用 Cloud Gateway 進行訊息建立、冪等與回條轉換，Hub 儲存與中繼。共用 Session Gateway 依既有本機 Router、Harness 與 Workspace 分工送達，不判斷特定廠商名稱。供應商驗證與工具協議、可用地址及本機喚醒能力由 Adapter 決定。傳輸差異另由 Transport Adapter 負責。詳見 [Gateway 共用協定](cloudbots.muse.md)。

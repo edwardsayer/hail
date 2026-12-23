@@ -16,10 +16,10 @@ history:
 ## 0. 預設工作目錄（stage 可覆寫）
 | 項目 | 內容 |
 |---|---|
-| 路徑 | `D:\GitDev\hail` |
+| 路徑 | `D:\GitDev\cortex\hail` |
 | 分支 | `master` |
-| 產品 repo | `D:\GitDev\hail` |
-| 規劃根 | `D:\GitDev\hail\dev` |
+| 產品 repo | `D:\GitDev\cortex\hail` |
+| 規劃根 | `D:\GitDev\cortex\hail\dev` |
 
 ## 1. 目標
 讓本機 Coding Agents（Pi / Claude Code / Codex / Agy / jcode）能透過統一的 `hail send` / `hail ask` / `hail reply` 與遠端／雲端對話式或自動輪詢型 Bot（**Webhook Bots / Grok Bot**、**OpenAI Dot**、**Claude Duet**、**Muse Bot**）安全協作，並保留 `ask_id`、`hop_count` Loop Guard 與防注入邊界。
@@ -30,6 +30,8 @@ history:
 | `cloudbots.openai-dot-mcp-events` | （2026-12-19 完成並歸檔，master merge `a74f84e`）OpenAI Dot Remote MCP `2026-07-28` `MCP Events`、Pointer 門鈴／Fetch-by-ID／room_ack／逐筆 cursor checkpoint；獨立盲審 R3 PASS |
 | `cloudbots.claude-duet-mcp-tasks` | （2026-12-19 完成並歸檔，master merge `a74f84e`）Claude Duet `MCP Tasks` 長等待與續接迴圈、原子 claim、terminal 狀態不變式、hop 下限；獨立盲審 R4 PASS-with-risk，使用者已核准 |
 | `cloudbots.muse-bot-bridge` | （2026-12-19 完成並歸檔，master merge `a74f84e`）Muse 外層零推論輪詢／Webhook 雙模橋接／wake-rate cap；獨立盲審 R2 PASS-with-risk，使用者已核准 |
+| cloudbots.gateway-reliability | Gateway 續傳、Session 綁定與去重 |
+| cloudbots.mcp-12 | 共用通訊欄位、錯誤及 Muse 實機回歸 |
 
 ## 限制
 - 所有外部雲端 Bot 傳入本機的訊息一律視同不可信／跨信任邊界來源，必須經 Pointer Envelope 門鈴與 `core.security-difc-governance` 規則管控，禁止直接作為未隔離的終端指令注入。

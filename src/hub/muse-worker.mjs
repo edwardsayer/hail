@@ -33,7 +33,7 @@ export function createWorker({ hub, address, state, save, wake = answer, now = D
   const machine = address.split("/")[0];
   let polling = false, busy = false;
   const heartbeat = () => hub.call("io.modelcontextprotocol/events/heartbeat", {
-    node: address, machine, local_sessions: [{ state: busy ? "busy" : "ready" }]
+    node: address, machine, local_sessions: [{ last_activity_at: state.lastActivity ?? null, state: busy ? "busy" : "ready" }]
   });
   async function poll() {
     if (polling) return;
@@ -57,16 +57,17 @@ export function createWorker({ hub, address, state, save, wake = answer, now = D
               throw Error("Invalid envelope");
             state.wakes.push(now());
             save(state);
+            state.lastActivity = now();
             busy = true;
             await heartbeat();
             const ping = /^PING(?: ([a-zA-Z0-9_-]{1,32}))?$/i.exec(m.text);
             const text = ping ? "PONG" + m.text.slice(4) + " [" + address + " bridge]" : await wake(m.text, address);
-            state.pending = { id, text };
+            state.pending = { id, text, askId: m.ask_id };
             save(state);
           }
           // 回覆採固定 message_id，重試不重複寄件。回覆落盤後才確認原件。
           await hub.send({ to: "muse", from: address, from_machine: machine, text: state.pending.text,
-            reply_to_id: id, message_id: "answer-" + id });
+            reply_to_id: id, ask_id: state.pending.askId, message_id: "answer-" + id });
           await hub.ackMessage(id);
         }
         if (state.pending?.id === item.message_id) delete state.pending;
@@ -84,11 +85,10 @@ export function createWorker({ hub, address, state, save, wake = answer, now = D
   return { poll, heartbeat };
 }
 
-if (import.meta.main) {
-  const address = process.argv[2];
+export async function runWorker(address, { credential, signal } = {}) {
   if (!["local/codex", "yoda/codex"].includes(address)) throw Error("Missing worker address");
   const local = address === "local/codex";
-  const token = (process.env.HAIL_HUB_MCP_TOKEN || fs.readFileSync("hub.key", "utf8")).trim();
+  const token = (credential || process.env.HAIL_HUB_MCP_TOKEN || fs.readFileSync("hub.key", "utf8")).trim();
   if (!token) throw Error("Missing Hub credential");
   const hub = createHubEventsClient({ url: "http://127.0.0.1:" + (local ? 18942 : 18941), token });
   const file = "muse-worker.json";
@@ -98,21 +98,31 @@ if (import.meta.main) {
     fs.writeFileSync(file + ".tmp", JSON.stringify(value), { mode: 0o600 });
     fs.renameSync(file + ".tmp", file);
   } };
-  let worker;
+  let worker, store;
   if (local) {
-    const thread = process.argv[3];
+    const binding = () => fs.existsSync("binding.json")
+      ? JSON.parse(fs.readFileSync("binding.json", "utf8")).thread : process.argv[3];
+    const thread = state.thread || binding();
     if (!thread) throw Error("local/codex requires a bound Codex thread ID");
     const { createSessionWorker } = await import("./muse-session.mjs");
     const { openStore } = await import("../store.mjs");
-    worker = createSessionWorker({ ...options, store: openStore(), thread });
+    store = openStore();
+    worker = createSessionWorker({ ...options, store, thread, binding });
   } else {
     worker = createWorker(options);
   }
   const report = e => console.error(new Date().toISOString(), e.name, e.code || "worker failure");
-  setInterval(() => worker.heartbeat().catch(report), 10000);
-  await worker.heartbeat().catch(report);
-  for (;;) {
-    try { await worker.poll(); } catch (e) { report(e); await wait(8000); }
-    await wait(2000);
+  const timer = setInterval(() => worker.heartbeat().catch(report), 10000);
+  try {
+    await worker.heartbeat().catch(report);
+    while (!signal?.aborted) {
+      try { await worker.poll(); } catch (e) { report(e); await wait(8000); }
+      await wait(2000);
+    }
+  } finally {
+    clearInterval(timer);
+    store?.close();
   }
 }
+
+if (import.meta.main) await runWorker(process.argv[2]);

@@ -963,7 +963,7 @@ export function markMessageRead(db, messageId, { asAgentFetch = false } = {}) {
   return updated;
 }
 
-export function getUnreadMessages(db, { sessionId, name, markRead = false, room, crossRoom = false } = {}) {
+export function getUnreadMessages(db, { sessionId, name, markRead = false, room, crossRoom = false, skipQueuedPointers = false } = {}) {
   const filterByRoom = Boolean(room) && !crossRoom;
   const rows = filterByRoom
     ? db
@@ -981,7 +981,12 @@ export function getUnreadMessages(db, { sessionId, name, markRead = false, room,
            ORDER BY created_at ASC`
         )
         .all(sessionId, name || sessionId);
-  if (!markRead) return rows.map(hydrateMessage);
+  // 已經交給 Codex Queue 的指標只由 hail read 消費。Queue 失敗時仍可走 Hook。
+  const eligible = skipQueuedPointers ? rows.filter(row =>
+    !(row.envelope_mode === "pointer" && row.delivery_status === "accepted_by_transport" && row.accepted_at &&
+      row.receipt_detail?.startsWith('codex queue accepted'))
+  ) : rows;
+  if (!markRead) return eligible.map(hydrateMessage);
 
   const now = Date.now();
   const mark = db.prepare(`
@@ -995,7 +1000,7 @@ export function getUnreadMessages(db, { sessionId, name, markRead = false, room,
         END
     WHERE message_id = ? AND read_at IS NULL
   `);
-  const messages = rows
+  const messages = eligible
     .filter((row) => mark.run(now, now, row.message_id).changes > 0)
     .map((row) => hydrateMessage({
       ...row,

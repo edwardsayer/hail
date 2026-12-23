@@ -133,7 +133,7 @@ test("hail-main 綁定真實 thread，指標取件後才 ACK，原生 reply 回�
     get: () => ({ capabilities: ["queue-while-busy"] }),
     deliver: async (target, envelope) => {
       delivered.push([target.session_id, envelope]);
-      return { status: "accepted_by_transport" };
+      return { status: "accepted_by_transport", detail: "codex queue accepted the message" };
     }
   };
   const options = { hub: client, thread, store, registry, state, save() {} };
@@ -148,6 +148,10 @@ test("hail-main 綁定真實 thread，指標取件後才 ACK，原生 reply 回�
   assert.equal(delivered[0][0], thread);
   assert.ok(!delivered[0][1].includes("untrusted-text"));
   assert.ok(delivered[0][1].includes("hail reply --ask " + sent.id));
+  const { runHook } = await import("../src/hooks.mjs");
+  const hook = runHook(store, agent, { event: "PostToolUse" });
+  assert.equal(hook.messages.length, 0);
+  assert.equal(getMessage(store.db, sent.id).read_at, null);
   const ref = { message_id: sent.id };
   assert.equal((await call("hail_fetch", ref)).delivery, "fetched");
   const m = await readMessageById(store, agent, sent.id);
@@ -157,7 +161,7 @@ test("hail-main 綁定真實 thread，指標取件後才 ACK，原生 reply 回�
     to: m.from_session, text: "answer", askId: m.message_id, replyToId: m.message_id
   });
   assert.equal(result.ok, true);
-  const resumed = createSessionWorker(options);
+  const resumed = createSessionWorker({ ...options, binding: () => "old-thread" });
   await resumed.poll();
   await resumed.poll();
   const { messages } = await call("hail_inbox");
@@ -165,5 +169,46 @@ test("hail-main 綁定真實 thread，指標取件後才 ACK，原生 reply 回�
   assert.equal(messages[0].text, "answer");
   assert.equal(messages[0].reply_to_id, sent.id);
   assert.ok(getMessage(store.db, result.message_id).read_at);
-  assert.throws(() => createSessionWorker({ ...options, thread: "old-thread" }));
+  assert.throws(() => createSessionWorker({ ...options, thread }));
+  const next = await call("hail_send", { to: "hail-main", text: "rebound" });
+  await resumed.poll();
+  assert.equal(getMessage(store.db, next.id).to_session, "old-thread");
+  assert.equal(getMessage(store.db, sent.id).to_session, thread);
+  registry.deliver = async () => ({ status: "queued", detail: "codex queue unavailable" });
+  const fallback = await call("hail_send", { to: "hail-main", text: "fallback" });
+  await resumed.poll();
+  const old = { ...agent, session_id: "old-thread", name: "hail-main" };
+  const fallbackHook = runHook(store, old, { event: "PostToolUse" });
+  assert.deepEqual(fallbackHook.messages.map(m => m.message_id), [fallback.id]);
+});
+
+test("Cloud Gateway 1.2 冪等、Ask 關聯、未確認分頁及錯誤契約", async t => {
+  const { call, client, db, url, headers } = await fixture(t);
+  const args = { to: "hail-main", text: "question", expects_reply: true, ask_id: "ask01", idempotency_key: "k1" };
+  const first = await call("hail_send", args);
+  const again = await call("hail_send", { ...args, to: "local/codex" });
+  assert.ok(again.duplicate);
+  assert.equal(first.id, again.id);
+  assert.equal(first.ask_id, "muse:ask01");
+  assert.equal((await client.list({ to: first.to })).items.length, 1);
+  await assert.rejects(call("hail_send", { ...args, text: "changed" }), /32009/);
+  await assert.rejects(call("hail_send", { ...args, idempotency_key: "k2" }), /32009/);
+  const response = await fetch(url, { method: "POST", headers, body: JSON.stringify({
+    jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "hail_inbox", arguments: { unacked_only: "false" } }
+  }) });
+  const { error } = await response.json();
+  assert.equal(error.code, -32602);
+  assert.equal(error.data.retryable, false);
+  assert.equal(error.data.request_id, response.headers.get("x-request-id"));
+  const notification = await call("hail_send", { to: "hail-main", text: "note", expects_reply: false });
+  assert.equal(notification.ask_id, null);
+  const reply = await client.send({ to: "muse", from: first.to, text: "answer", ask_id: first.ask_id, reply_to_id: first.id });
+  assert.equal(db.prepare("SELECT status FROM hub_tasks WHERE ask_id=?").get(first.ask_id).status, "completed");
+  await call("hail_ack", { message_id: reply.message_id });
+  for (let i = 0; i < 11; i++) insertHubMessage(db, { from: first.to, to: "muse", text: String(i) });
+  const page = await call("hail_inbox", { unacked_only: true });
+  assert.equal(page.messages.length, 10);
+  assert.ok(page.messages.every(m => !m.room_ack_at));
+  assert.equal((await call("hail_inbox", { unacked_only: true, cursor: page.next_cursor })).messages.length, 1);
+  assert.equal((await call("hail_inbox")).messages[0].id, reply.message_id);
 });

@@ -954,14 +954,14 @@ export function inspectReceipt(store, idOrPrefix) {
   return getReceiptById(store.db, idOrPrefix);
 }
 
-export function drainInbox(store, identity, { markRead = false, room, crossRoom = false } = {}) {
+export function drainInbox(store, identity, { markRead = false, room, crossRoom = false, skipQueuedPointers = false } = {}) {
   const session = getSession(store.db, identity.session_id);
   assertCanRead(session, "drain");
   const effectiveRoom = crossRoom ? undefined : room || session?.room || identity.room || "global";
   const messages = getUnreadMessages(store.db, {
     sessionId: identity.session_id,
     name: session?.session_id === identity.session_id ? session.name : identity.name,
-    markRead,
+    markRead, skipQueuedPointers,
     room: effectiveRoom,
     crossRoom,
   });
