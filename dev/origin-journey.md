@@ -94,3 +94,11 @@
   - WebUI 跨網聯邦拓蹼與回條監控（2026-12-17）：`hail ui` 對接 `remote.mcp2cli-transport`（`~/.hail/relays/*.json` 游標）、`remote.cloud-relay-hub`（`hail-hub`）與 `cloudbots.webhook-adapter`：hub 可用性／cursor／age 由本機 relay 狀態檔推導、mcp host 附 `hub`/`relay` 資訊與 gateway 快照狀態（online/offline/configured），Cloudbot Webhook 反映 adapter 與 `~/.hail/webhooks.json` 設定（僅 alias 清單，不外洩 endpoint/env），並把回條時間軸擴為八階（`queued_at_relay`→`relayed_at`→`room_ack` 推導）且全程不主動跨網探測、維持嚴格唯讀。
   - Wave 4 雲端 Bot 介接（2026-12-18）：新增三個 `cloudbots` 介接模組與規格：OpenAI Dot 走 Remote MCP `MCP Events`（`hail-hub` 可選 `mcpToken` Bearer 認證邊界、Pointer 門鈴 → `room_fetch` → `room_ack`、離線 cursor 補收、`src/hub/events-client.mjs`、`dev/specs/cloudbots.dot.md`）；Claude Duet 走 `MCP Tasks` 長等待（`tasks/wait` 長輪詢、status 驗證、`src/hub/tasks-client.mjs` 續掛迴圈、`mcp2cli watch --task` 完成回呼橋接 `src/hub/task-bridge.mjs`、`dev/specs/cloudbots.duet.md`）；Muse Bot 採外層零推論輪詢（唯讀 `events/list` 檢查、`room_fetch`+`room_ack`、cursor 狀態檔、SQLite 滑動窗喚醒限流、`hail muse check|pull`）與 Webhook 模式註冊（`registerMuseWebhook`），`src/hub/muse-bridge.mjs`、`dev/specs/cloudbots.muse.md`。外部 Hub 訊息入本機一律 Pointer Envelope + `external:mcp:<hub>` DIFC taint，`hop_count` Loop Guard 全程套用；三階段各自有模擬閉環測試（`test/cloudbots-dot.test.mjs`、`test/cloudbots-duet.test.mjs`、`test/cloudbots-muse.test.mjs`）。
 - 驗證基線：master `5276175` 同步至 `feat/cloudbots` 後，`node --test test/*.test.mjs`（17 支測試檔，129/129 通過）；cloudbots 後三項 R1 完成後 20 支測試檔 135/135 通過（worktree `feat/cloudbots`）
+
+### 2026-12-23，Muse 跨主機雙向通訊
+
+Meta Muse 首次透過公開 MCP 入口回報延遲與身分對應問題。實測顯示橋接取件成功仍可能等不到 Agent 回應。後續將取件、模型回覆與明確確認分開，加入可讀別名及收件服務心跳。本機與 Herdr Core 託管的 VPS 收件程式均已透過隔離的 Codex 回合完成自動回覆。操作方式見 [Muse 規格](specs/cloudbots.muse.md)。
+
+### 2026-12-23，hail-main 接回原生 Session
+
+先前自動推論未共用主對話上下文。本機改用完整 Codex Thread ID 綁定，沿用既有 Hail 指標、Hook 與 Queue，並將原生 hail reply 依照原訊息 ID 送回 Hub。公網測試 NATIVE-1223 已由正在進行的對話實際接收和回覆。VPS 仍維持獨立推論。

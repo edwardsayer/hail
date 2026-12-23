@@ -1114,3 +1114,31 @@ test("agy hook bridge registers on SessionStart, drains via protojson on PreInvo
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("歷史別名不可跨 Session 取件，dispatching 結束與舊庫升級會校正未讀", async () => {
+  const { insertMessage, updateDeliveryStatus, countUnread } = await import("../src/store.mjs");
+  const { readMessageById } = await import("../src/router.mjs");
+  const home = makeTempHome();
+  let store = openStore(home);
+  try {
+    const agent = { session_id: "new-id", name: "reused", harness: "codex", cwd: home };
+    registerAgent(store, agent, { status: "idle" });
+    const base = { from_session: "sender", from_name: "sender", to_name: agent.name, text: "test" };
+    insertMessage(store.db, { ...base, message_id: "old-message", to_session: "old-id" });
+    assert.equal(countUnread(store.db, { sessionId: agent.session_id, name: agent.name }), 0);
+    await assert.rejects(readMessageById(store, agent, "old-message"), { code: "forbidden_read" });
+    insertMessage(store.db, { ...base, message_id: "current", to_session: agent.session_id, delivery_status: "dispatching" });
+    assert.equal(drainInbox(store, agent).length, 0);
+    updateDeliveryStatus(store.db, "current", "queued");
+    assert.equal(getSession(store.db, agent.session_id).unread_count, 1);
+    store.db.exec("DELETE FROM hail_migrations; UPDATE sessions SET unread_count = 7");
+    store.close();
+    store = openStore(home);
+    assert.equal(getSession(store.db, agent.session_id).unread_count, 1);
+    assert.deepEqual(drainInbox(store, agent, { markRead: true }).map(m => m.message_id), ["current"]);
+    assert.equal(getSession(store.db, agent.session_id).unread_count, 0);
+  } finally {
+    store.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

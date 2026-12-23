@@ -32,8 +32,10 @@ function importMapHash() {
   const html = fs.readFileSync(path.join(PUBLIC_DIR, "index.html"), "utf8");
   const match = html.match(/<script type="importmap">([\s\S]*?)<\/script>/i);
   if (!match) throw new Error("WebUI index.html is missing its import map");
-  JSON.parse(match[1]);
-  return `sha256-${crypto.createHash("sha256").update(match[1], "utf8").digest("base64")}`;
+  // HTML 解析器會先把 CRLF 與 CR 正規化為 LF，再驗證 CSP。
+  const source = match[1].replace(/\r\n?/g, "\n");
+  JSON.parse(source);
+  return `sha256-${crypto.createHash("sha256").update(source, "utf8").digest("base64")}`;
 }
 
 const CSP = [

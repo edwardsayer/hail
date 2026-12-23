@@ -166,7 +166,7 @@ function StorageCard({ storage }) {
 function SessionReachCard({ sessions }) {
   return html`<${Card}
     title="Session 可達性"
-    sub="每列：harness deliver() 模式、是否可達、bridge 版本與 doctor issues"
+    sub="只列出仍存活或未標記離線的 Session，歷史紀錄請至連線拓蹼勾選「顯示離線」"
     right=${html`<span class="tag">${sessions.length} 列</span>`}
   >
     ${sessions.length === 0

@@ -229,6 +229,18 @@ function migrateSchema(db) {
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_broadcast_recipient
       ON messages(broadcast_id, to_session) WHERE broadcast_id IS NOT NULL`);
 
+    // Codex 投遞期間 dispatching 不列入未讀，釋放後須在同一筆寫入同步計數。
+    db.exec(`CREATE TRIGGER IF NOT EXISTS hail_dispatch_unread
+      AFTER UPDATE OF delivery_status ON messages
+      WHEN OLD.delivery_status = 'dispatching' AND NEW.delivery_status != 'dispatching'
+        AND NEW.read_at IS NULL
+      BEGIN
+        UPDATE sessions SET unread_count = (
+          SELECT COUNT(*) FROM messages WHERE read_at IS NULL AND delivery_status != 'dispatching'
+          AND (to_session = sessions.session_id OR (to_session = to_name AND to_name = sessions.name))
+        ) WHERE session_id = NEW.to_session;
+      END`);
+
     const used = new Set();
     const rows = db.prepare("SELECT session_id, name, name_base FROM sessions ORDER BY created_at, session_id").all();
     const reserved = new Set(rows.map((row) => normalizeName(row.name)));
@@ -248,6 +260,14 @@ function migrateSchema(db) {
       update.run(alias, base, key, row.session_id);
     }
     db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_name_key ON sessions(name_key)");
+    // 舊版會將同名歷史收件人的訊息重複計入。只校正快取，保留訊息及回條。
+    db.exec("CREATE TABLE IF NOT EXISTS hail_migrations (id TEXT PRIMARY KEY)");
+    if (db.prepare("INSERT OR IGNORE INTO hail_migrations VALUES (?)").run("recipient-id-v1").changes) {
+      for (const row of db.prepare("SELECT session_id, name, unread_count FROM sessions").all()) {
+        const actual = countUnread(db, { sessionId: row.session_id, name: row.name });
+        if (actual !== row.unread_count) setSessionUnreadCount(db, row.session_id, actual);
+      }
+    }
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -950,14 +970,14 @@ export function getUnreadMessages(db, { sessionId, name, markRead = false, room,
         .prepare(
           `SELECT * FROM messages
            WHERE read_at IS NULL AND delivery_status != 'dispatching'
-             AND (to_session = ? OR to_name = ?) AND room = ?
+             AND (to_session = ? OR (to_session = to_name AND to_name = ?)) AND room = ?
            ORDER BY created_at ASC`
         )
         .all(sessionId, name || sessionId, room)
     : db
         .prepare(
           `SELECT * FROM messages
-           WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR to_name = ?)
+           WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR (to_session = to_name AND to_name = ?))
            ORDER BY created_at ASC`
         )
         .all(sessionId, name || sessionId);
@@ -998,7 +1018,7 @@ export function countUnread(db, { sessionId, name } = {}) {
   const row = db
     .prepare(
       `SELECT COUNT(*) AS cnt FROM messages
-       WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR to_name = ?)`
+       WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR (to_session = to_name AND to_name = ?))`
     )
     .get(sessionId, name || sessionId);
   return row ? Number(row.cnt) : 0;

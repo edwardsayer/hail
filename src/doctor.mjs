@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostHintFileName } from "./adapters/harness/host-identity.mjs";
 import { inspectMcp2cli } from "./adapters/transport/mcp.mjs";
-import { evaluateSessionLiveness, openReadOnlyStore, resolveHomeDir } from "./store.mjs";
+import { countUnread, evaluateSessionLiveness, openReadOnlyStore, resolveHomeDir } from "./store.mjs";
 
 const PKG_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../package.json");
 
@@ -248,9 +248,7 @@ export function runDoctor({
         }
         const allSessions = ro.db.prepare("SELECT * FROM sessions ORDER BY last_seen_at DESC").all();
         for (const s of allSessions) {
-          const actual = ro.db
-            .prepare("SELECT COUNT(*) AS cnt FROM messages WHERE read_at IS NULL AND delivery_status != 'dispatching' AND (to_session = ? OR to_name = ?)")
-            .get(s.session_id, s.name || s.session_id)?.cnt ?? 0;
+          const actual = countUnread(ro.db, { sessionId: s.session_id, name: s.name });
           if (Number(s.unread_count) !== Number(actual)) {
             storage.unread_mismatches.push({
               session_id: s.session_id,

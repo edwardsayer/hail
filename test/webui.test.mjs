@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -503,7 +504,10 @@ test("hail ui protects loopback Host, same-origin, methods, and CSP", async () =
     assert.equal(post.headers["access-control-allow-origin"], undefined);
     const page = await fetch(url);
     assert.equal(page.status, 200);
-    assert.match(page.headers.get("content-security-policy"), /script-src 'self' 'sha256-/);
+    const html = (await page.text()).replace(/\r\n?/g, "\n");
+    const source = html.match(/<script type="importmap">([\s\S]*?)<\/script>/i)[1];
+    const digest = createHash("sha256").update(source).digest("base64");
+    assert.ok(page.headers.get("content-security-policy").includes("'sha256-" + digest + "'"));
     assert.equal(page.headers.get("access-control-allow-origin"), null);
   });
   fs.rmSync(home, { recursive: true, force: true });

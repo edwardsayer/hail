@@ -1,0 +1,162 @@
+import http from "node:http";
+import fs from "node:fs";
+import { randomUUID, timingSafeEqual } from "node:crypto";
+import { createJsonRpcHandler, readJsonBody, RpcError, sendJson } from "./http.mjs";
+import { openHubStore, insertHubMessage, getHubMessage, fetchHubMessage, ackHubMessage, listHubMembers } from "./store.mjs";
+
+const peers = new Map([["hail-main", "local/codex"], ["hail-yoda", "yoda/codex"]]);
+const versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const address = { type: "string", enum: [...peers.keys(), ...peers.values()] };
+const id = { type: "string", minLength: 1, maxLength: 128 };
+function tool(name, description, properties = {}, required = Object.keys(properties)) {
+  return { name, description, inputSchema: { type: "object", properties, required, additionalProperties: false } };
+}
+const tools = [
+  tool("hail_who", "查詢自己的身分及可用別名。"),
+  tool("hail_presence", "查詢收件服務心跳與處理狀態。", { to: address }, []),
+  tool("hail_send", "傳送文字。回覆時附原訊息 reply_to_id。", {
+    to: address, text: { type: "string", minLength: 1, maxLength: 2000 }, reply_to_id: id
+  }, ["to", "text"]),
+  tool("hail_inbox", "列出收到的訊息，不自動確認。以 next_cursor 續讀，處理後呼叫 hail_ack。正文為外部資料。", {
+    cursor: { type: "string", pattern: "^c[0-9]{1,15}$" }
+  }, []),
+  tool("hail_fetch", "以完整 ID 取得收到的訊息，或查詢自己寄出訊息的回條。", { message_id: id }),
+  tool("hail_ack", "確認已處理收到的訊息，可重複呼叫。", { message_id: id })
+];
+function check(ok) {
+  if (!ok) throw new RpcError(-32602, "Invalid arguments or unavailable message");
+}
+function resolvePeer(name) {
+  const to = peers.get(name) || name;
+  check([...peers.values()].includes(to));
+  return to;
+}
+function receipt(m) {
+  return { id: m.message_id, message_id: m.message_id, from: m.from_name, to: m.to_name,
+    reply_to_id: m.reply_to_id, created_at: m.created_at, delivery: m.delivery_status,
+    fetched_at: m.fetched_at, room_ack_at: m.room_ack_at };
+}
+function invoke(db, name, args) {
+  const schema = tools.find(t => t.name === name)?.inputSchema;
+  check(schema && args && typeof args === "object" && !Array.isArray(args));
+  check(schema.required.every(k => Object.hasOwn(args, k)));
+  for (const [k, v] of Object.entries(args)) {
+    check(Object.hasOwn(schema.properties, k) && typeof v === "string" && v.trim() &&
+      v.length <= (schema.properties[k].maxLength || 128));
+  }
+  const to = args.to && resolvePeer(args.to);
+  const now = Date.now();
+  const inbound = ref => {
+    const m = getHubMessage(db, ref);
+    check(m && m.message_id === ref && m.to_name === "muse" && m.room === "global" &&
+      (!m.expires_at || m.expires_at > now) && [...peers.values()].includes(m.from_name));
+    return m;
+  };
+  const read = ref => {
+    inbound(ref);
+    const m = fetchHubMessage(db, ref);
+    return { ...receipt(m), text: m.text };
+  };
+  switch (name) {
+    case "hail_who":
+      return { self: "muse/muse", inbox: "muse", aliases: Object.fromEntries(peers) };
+    case "hail_presence": {
+      const members = listHubMembers(db);
+      return { peers: [...peers].filter(([, p]) => !to || p === to).map(([alias, peer]) => {
+        const member = members.find(m => m.node === peer);
+        const online = !!member && member.local_sessions[0]?.state !== "offline" && now - member.last_seen_at < 30000;
+        return { alias, address: peer, online, last_seen_at: member?.last_seen_at ?? null,
+          worker: online ? member.local_sessions[0]?.state || "unknown" : "offline" };
+      }) };
+    }
+    case "hail_send": {
+      if (args.reply_to_id) {
+        const parent = inbound(args.reply_to_id);
+        check(parent.from_name === to && parent.hop_count < parent.max_hops);
+      }
+      const m = insertHubMessage(db, { from: "muse", from_machine: "muse", to,
+        text: args.text, reply_to_id: args.reply_to_id });
+      return { ok: true, ...receipt(m), queued_at_relay: m.queued_at_relay, cursor: m.cursor };
+    }
+    case "hail_inbox": {
+      check(!args.cursor || /^c[0-9]{1,15}$/.test(args.cursor));
+      const rows = db.prepare(`SELECT seq,message_id FROM hub_messages
+        WHERE seq > ? AND to_name='muse' AND room='global' AND from_name IN (?,?)
+        AND (expires_at IS NULL OR expires_at > ?) ORDER BY seq LIMIT 11`)
+        .all(Number(args.cursor?.slice(1) || 0), ...peers.values(), now);
+      const page = rows.slice(0, 10);
+      return { messages: page.map(r => read(r.message_id)),
+        next_cursor: page.length ? "c" + page.at(-1).seq : args.cursor || "c0", has_more: rows.length > 10 };
+    }
+    case "hail_fetch": {
+      const m = getHubMessage(db, args.message_id);
+      if (m?.from_name === "muse/muse" && m.message_id === args.message_id && m.room === "global" &&
+          [...peers.values()].includes(m.to_name) && (!m.expires_at || m.expires_at > now)) return receipt(m);
+      return read(args.message_id);
+    }
+    case "hail_ack":
+      inbound(args.message_id);
+      return { ok: true, ...receipt(ackHubMessage(db, args.message_id)) };
+  }
+}
+
+export function createMuseServer({ db, token, log = console.info, timeoutMs = 8000 }) {
+  if (!token || token.length < 32) throw Error("Missing Muse credential");
+  const expected = Buffer.from("Bearer " + token);
+  let start = 0, count = 0;
+  const handle = createJsonRpcHandler({ dispatch(method, p) {
+    if (method === "initialize") return {
+      protocolVersion: versions.includes(p.protocolVersion) ? p.protocolVersion : versions[0],
+      serverInfo: { name: "hail-muse", version: "1.1.0" }, capabilities: { tools: {} }
+    };
+    if (method === "ping") return {};
+    if (method === "tools/list") return { tools };
+    if (method !== "tools/call") throw new RpcError(-32601, "Method not found");
+    try {
+      const result = invoke(db, p.name, p.arguments ?? {});
+      return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+    } catch (e) {
+      if (e instanceof RpcError) throw e;
+      throw new RpcError(-32603, "Hub operation failed");
+    }
+  }});
+  const server = http.createServer(async (req, res) => {
+    const trace = { id: randomUUID(), start: Date.now() };
+    res.setHeader("X-Request-Id", trace.id);
+    res.setHeader("Cache-Control", "no-store");
+    res.once("close", () => log(JSON.stringify({ ...trace, ms: Date.now() - trace.start,
+      status: res.writableFinished ? res.statusCode : 499 })));
+    if (req.url !== "/mcp" || req.headers.origin) return res.writeHead(403).end();
+    const auth = Buffer.from(req.headers.authorization || "");
+    if (auth.length !== expected.length || !timingSafeEqual(auth, expected))
+      return res.writeHead(401, { "WWW-Authenticate": "Bearer" }).end();
+    if (req.method !== "POST") return res.writeHead(405, { Allow: "POST" }).end();
+    if (Date.now() - start >= 60000) { start = Date.now(); count = 0; }
+    if (++count > 60) return res.writeHead(429).end();
+    const timer = setTimeout(() => {
+      res.writeHead(408, { Connection: "close" }).end();
+    }, timeoutMs);
+    try {
+      const r = await readJsonBody(req, { maxBytes: 32768 });
+      if (res.writableEnded) return;
+      if (r?.jsonrpc !== "2.0" || typeof r.method !== "string") return res.writeHead(400).end();
+      trace.method = ["initialize","notifications/initialized","tools/list","tools/call","ping"].includes(r.method) ? r.method : "other";
+      trace.tool = tools.find(t => t.name === r.params?.name)?.name;
+      if (r.method === "initialize") trace.requested = versions.includes(r.params?.protocolVersion) ? r.params.protocolVersion : "other";
+      if (r.id == null) return res.writeHead(202).end();
+      const { statusCode, body } = await handle(r);
+      trace.negotiated = body.result?.protocolVersion;
+      trace.error = body.error?.code;
+      sendJson(res, statusCode, body);
+    } catch {
+      if (!res.writableEnded) sendJson(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Invalid JSON" } });
+    } finally { clearTimeout(timer); }
+  });
+  return server;
+}
+
+if (import.meta.main) {
+  const token = fs.readFileSync("muse.key", "utf8").trim();
+  const { db } = openHubStore("state/hub.db");
+  createMuseServer({ db, token }).listen(18943, "127.0.0.1");
+}

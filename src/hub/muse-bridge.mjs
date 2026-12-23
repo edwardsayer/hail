@@ -287,6 +287,7 @@ export async function bridgeMuseMessagesToLocal({
   hub = "hail-hub",
   alias = "muse-bot",
   messages = [],
+  senderClearance = [],
   to,
   room = "global",
   maxHops = 5,
@@ -307,6 +308,7 @@ export async function bridgeMuseMessagesToLocal({
       harness: "remote",
       cwd: String(hub),
       capabilities: ["remote"],
+      ...(senderClearance.length ? { sensitivity_labels: senderClearance } : {}),
       taint_labels: [`external:mcp:${hub}`],
     };
     const res = await dispatchMessage(store, registry, sender, {

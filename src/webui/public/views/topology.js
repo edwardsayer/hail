@@ -711,9 +711,8 @@ function TopologyTable({ topology, selectedId, onSelect }) {
 
 /* ---------- 主視圖 ---------- */
 
-export function TopologyView({ data }) {
-  const { topology, health } = data;
-  const initialParams = new URLSearchParams(location.search);
+export function useTopologyState() {
+  const initialParams = useMemo(() => new URLSearchParams(location.search), []);
   const initialExpanded = useMemo(() => {
     const raw = initialParams.get("expand") || "";
     const set = new Set();
@@ -728,10 +727,32 @@ export function TopologyView({ data }) {
   const [room, setRoom] = useState("all");
   const [harness, setHarness] = useState("all");
   const [workspace, setWorkspace] = useState("all");
-  const [showOffline, setShowOffline] = useState(true);
+  const [showOffline, setShowOffline] = useState(false);
   const [selectedId, setSelectedId] = useState(initialParams.get("node") || null);
-  const [hoverId, setHoverId] = useState(null);
   const [expanded, setExpanded] = useState(initialExpanded);
+  return {
+    mode, setMode,
+    room, setRoom,
+    harness, setHarness,
+    workspace, setWorkspace,
+    showOffline, setShowOffline,
+    selectedId, setSelectedId,
+    expanded, setExpanded,
+  };
+}
+
+export function TopologyView({ state, data }) {
+  const { topology, health } = data;
+  const {
+    mode, setMode,
+    room, setRoom,
+    harness, setHarness,
+    workspace, setWorkspace,
+    showOffline, setShowOffline,
+    selectedId, setSelectedId,
+    expanded, setExpanded,
+  } = state;
+  const [hoverId, setHoverId] = useState(null);
 
   const allSessions = topology.hosts.flatMap((h) => h.workspaces.flatMap((w) => w.sessions));
   const rooms = [...new Set(allSessions.map((s) => s.room || "global"))];
@@ -754,6 +775,7 @@ export function TopologyView({ data }) {
     return { ...topology, hosts };
   }, [topology, room, harness, workspace, showOffline]);
 
+  const visibleCount = filtered.hosts.reduce((n, h) => n + h.workspaces.reduce((m, w) => m + w.sessions.length, 0), 0);
   const layout = useMemo(() => computeLayout(filtered, expanded), [filtered, expanded]);
   const sel = useMemo(() => resolveSelected(topology, selectedId), [topology, selectedId]);
 
@@ -848,7 +870,7 @@ export function TopologyView({ data }) {
                     onClick=${() => setSelectedId(null)}
                   >
                     <text class="topo-col-head" x=${L.hostX} y="18">CLIENT HOSTS · 本機與遠端主機</text>
-                    <text class="topo-col-count" x=${L.hostX} y="32">${filtered.hosts.length} hosts · ${allSessions.length} agents</text>
+                    <text class="topo-col-count" x=${L.hostX} y="32">${filtered.hosts.length} hosts · ${visibleCount}/${allSessions.length} agents</text>
                     <text class="topo-col-head" x=${L.hubX} y="18">CLOUD HUB</text>
                     <text class="topo-col-count" x=${L.hubX} y="32">${topology.hub.available ? `cursor ${topology.hub.cursor || "—"}` : "hub 未連線"}</text>
                     <text class="topo-col-head" x=${L.cbX} y="18">CLOUDBOTS</text>

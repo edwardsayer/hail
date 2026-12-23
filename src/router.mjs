@@ -915,7 +915,7 @@ export async function readMessageById(
   const callerName = identity?.name || "";
   const isRecipient =
     (msg.to_session && callerSessionId && msg.to_session === callerSessionId) ||
-    (msg.to_name && callerName && msg.to_name.normalize("NFKC").toLowerCase() === callerName.normalize("NFKC").toLowerCase());
+    (msg.to_session === msg.to_name && msg.to_name && callerName && msg.to_name.normalize("NFKC").toLowerCase() === callerName.normalize("NFKC").toLowerCase());
 
   if (!isRecipient) {
     throw new HailError(

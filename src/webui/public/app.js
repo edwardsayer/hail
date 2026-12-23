@@ -3,8 +3,8 @@ import { render } from "preact";
 import { useState, useEffect } from "preact/hooks";
 import { html, Dot, Icon, LogoMark } from "./ui.js";
 import { DeploymentView } from "./views/deployment.js";
-import { TopologyView } from "./views/topology.js";
-import { MessagesView } from "./views/messages.js";
+import { TopologyView, useTopologyState } from "./views/topology.js";
+import { MessagesView, useMessagesState } from "./views/messages.js";
 
 const VIEWS = [
   {
@@ -40,6 +40,8 @@ async function getJson(pathname) {
 }
 
 function App() {
+  const topologyState = useTopologyState();
+  const messagesState = useMessagesState();
   const hashView = (location.hash || "").replace(/^#/, "");
   const [view, setView] = useState(VIEWS.some((v) => v.id === hashView) ? hashView : "deployment");
   const [data, setData] = useState(null);
@@ -197,8 +199,8 @@ function App() {
     <main class="content">
       ${error && html`<div class="banner banner-warn" role="status"><span>${error}</span></div>`}
       ${view === "deployment" && html`<${DeploymentView} data=${data} now=${Date.now()} />`}
-      ${view === "topology" && html`<${TopologyView} data=${data} now=${Date.now()} />`}
-      ${view === "messages" && html`<${MessagesView} data=${data} now=${Date.now()} />`}
+      ${view === "topology" && html`<${TopologyView} state=${topologyState} data=${data} now=${Date.now()} />`}
+      ${view === "messages" && html`<${MessagesView} state=${messagesState} data=${data} now=${Date.now()} />`}
     </main>
   </div>`;
 }

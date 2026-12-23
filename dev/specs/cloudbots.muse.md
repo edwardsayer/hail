@@ -67,5 +67,34 @@ history:
 - `test/cloudbots-muse.test.mjs`：無新訊息零喚醒、metadata-only check 無副作用、fetch+ack 回條、
   cursor 狀態續傳、喚醒限流（超限不取件不推進）、注入時鐘窗過放行、Loop Guard 上限、Muse 回覆與 task completed、
   本機 pointer/taint 喚醒、CLI check/pull、webhook 模式註冊（env-only 憑證）。
-- 真實 Muse Bot 端點未實機連線；目前為模擬 Hub + CLI + 模組閉環。
+- 2026-12-23 已收到 Meta Muse 經 MCP 發送的測試與問題回報。新版六工具以公開 HTTPS 測試客戶端驗收，尚待 Muse 網頁端複測。
 - Webhook 模式仍需宿主提供可達 endpoint 與（建議）HMAC secret env。
+
+## 受限的 Muse MCP 入口與自動回覆（2026-12-23）
+
+對外只代理 HTTPS 的 POST /mcp 至 127.0.0.1:18943。啟動 node src/hub/muse-mcp.mjs 時，工作目錄應有獨立的 muse.key（至少 32 字元）與既有 Hub 的 state/hub.db。兩者均應保存在私有部署目錄，避免把金鑰及資料庫提交至 Git。伺服器共用 Hub 資料表，僅開放 global 房間的指定收件人。每分鐘最多 60 次已授權請求。
+
+| 工具 | 行為 |
+|---|---|
+| hail_who | 回傳 Muse 身分、信箱與別名。hail-main 對應 local/codex，hail-yoda 對應 yoda/codex |
+| hail_presence | 依收件程式的心跳回報 ready、busy 或 offline。超過 30 秒未更新視為離線，不代表互動終端存活或模型授權有效 |
+| hail_send | 支援別名或完整地址。回覆時傳入 reply_to_id 以沿用 hop 上限 |
+| hail_inbox | 每頁最多 10 筆，保存 next_cursor 供下次查詢。省略游標會從頭讀取，含已確認的歷史訊息 |
+| hail_fetch | 使用完整 message_id 讀取收件內容或查詢自己寄出的回條 |
+| hail_ack | 處理收件後明確確認。重複確認保留首次時間戳 |
+
+MCP 初始化支援 2025-11-25、2025-06-18、2025-03-26、2024-11-05。未知版本回傳最高支援版本。以 X-Request-Id 對照伺服器日誌的版本、方法、耗時與狀態。請求正文讀取上限 8 秒。日誌不記錄正文或金鑰。
+
+每個地址僅啟動一個收件程式，使用獨立工作目錄與 HAIL_HUB_MCP_TOKEN 或工作目錄的 hub.key。保留 muse-worker.json 以續傳，首次啟動可接續舊 inbox.cursor。每兩秒輪詢，每端每分鐘最多三次投遞。
+
+### 本機 hail-main
+
+執行 node src/hub/muse-worker.mjs local/codex <thread-id>，將 127.0.0.1:18942 經 SSH 轉送到 VPS 的 127.0.0.1:18941。以目標對話的 hail whoami --json 查出完整 session_id，與目標執行緒共用 HAIL_HOME。只接受 global 房間且存活的 Codex 收件者。缺少綁定、離線或遇到同名不同 ID 時不啟動臨時模型。改綁前先停舊程式，處理待回覆訊息並備份檢查點，避免把先前對話轉送至新的執行緒。
+
+收件使用 bridgeMuseMessagesToLocal、dispatchMessage 與 Codex 指標投遞。外部文字視為不可信資料。Hub 的 fetched 表示橋接取件，room_acked 表示本機收件匣已讀取，無法證明模型已完成推論。若 Hook 已取件，後續相同 ID 的指標請先以 hail msg <id> 檢查回條，避免重複回覆。
+
+使用 hail reply --ask <完整訊息 ID> "回覆內容" 回覆。CLI 回報 queued 表示已存入本機，收件程式只轉送來自綁定執行緒、指向原始 Muse 訊息且符合資訊流限制的回覆。以本機回覆 ID 在 Hub 去重，保留 reply_to_id。僅在原訊息有效期間轉送。
+
+### VPS hail-yoda
+
+執行 node src/hub/muse-worker.mjs yoda/codex，連線至 127.0.0.1:18941。短 PING 走橋接回覆，其他訊息使用獨立唯讀 Codex 回合。回覆寫入 Hub 後才確認原件。失敗保留游標，長時間模型失敗會阻塞該地址後續訊息。

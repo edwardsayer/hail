@@ -435,15 +435,28 @@ function GuardPanel({ items, loopGuard, now, onSelectMessage }) {
   </section>`;
 }
 
-export function MessagesView({ data, now }) {
-  const { messages, loopGuard, health } = data;
-  const items = messages.items;
-  const initialParams = new URLSearchParams(location.search);
+export function useMessagesState() {
+  const initialParams = useMemo(() => new URLSearchParams(location.search), []);
   const [tab, setTab] = useState(
     TABS.some((t) => t.id === initialParams.get("tab")) ? initialParams.get("tab") : "all"
   );
   const [query, setQuery] = useState("");
   const [selectedKey, setSelectedKey] = useState(initialParams.get("select") || null);
+  return {
+    tab, setTab,
+    query, setQuery,
+    selectedKey, setSelectedKey,
+  };
+}
+
+export function MessagesView({ state, data, now }) {
+  const { messages, loopGuard, health } = data;
+  const items = messages.items;
+  const {
+    tab, setTab,
+    query, setQuery,
+    selectedKey, setSelectedKey,
+  } = state;
 
   const threads = useMemo(() => buildThreads(items), [items]);
   const visible = useMemo(
