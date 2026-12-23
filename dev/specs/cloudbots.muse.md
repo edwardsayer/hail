@@ -2,6 +2,7 @@
 status: spec
 tags: [hail, cloudbots, muse-bot, polling, webhook, rate-limit, spec]
 history:
+  - "2026-12-23: Gateway 故障恢復、單一 Worker 鎖與不確定狀態"
   - "2026-12-23: 共用 Gateway、MCP 1.2 與 Session 交接"
   - "2026-12-18: 建立 Muse Bot 介接規格（外層零推論輪詢檢查、Webhook 模式註冊、喚醒限流與 hop_count Loop Guard）"
 ---
@@ -109,6 +110,26 @@ Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的�
 - 已授權的 JSON-RPC 操作錯誤包含 code、message、data.retryable、data.request_id。初始化版本沿用協商，未知版本可回支援版本。HTTP 驗證失敗仍用狀態碼。
 - 指標已被 Codex queue 接受時 Hook 不再自動讀取，須由 hail read 明確取件。Queue 未接受仍可由 Hook 補收。已接受但未執行的訊息保留在本機未讀。
 - 以 node bin/hail-gateway.mjs bind [完整 Thread ID] 建立或更新目前使用者的 ~/.hail/gateway/binding.json。不給 ID 時使用 CODEX_THREAD_ID。交接生效點為 Worker 完成 Hub 舊信封分頁並保存綁定。bind 逾時或首次尚未啟動時以退出碼 2 回報待生效，離線期間不能假定已換綁。原收件者負責生效前的訊息，生效後的訊息依新綁定。請保留同目錄的 muse-worker.json。執行 node bin/hail-gateway.mjs run yoda@yoda 或用 bin/install-gateway.ps1 安裝 Windows 使用者登入工作 Hail-Local-Gateway，兩者擇一。SSH 以現有使用者設定登入並讀取測試部署目錄的私有憑證，失敗五秒後重連。登入工作用 Start-ScheduledTask 啟動，Stop-ScheduledTask 停止。不得同時執行舊的手動轉送及 Worker。
+
+### 故障恢復與收件一致性
+
+實作：`src/hub/session-gateway.mjs`、`src/hub/muse-worker.mjs`。驗收：`test/gateway-lifecycle.test.mjs`。
+
+- 同一狀態目錄只允許一個 Worker。Worker 持有 muse-worker.lock 的作業系統鎖，第二個實例以 `WORKER_LOCKED` 結束，行程終止即釋放。不同工作目錄不共用鎖，仍須遵守每個地址僅啟動一個收件程式。舊版程式不認此鎖，升級與回退前都要先停止另一版。
+- 回退本機 Gateway 到無此段行為的版本前：停止 Worker，刪除 muse-worker.json 中 `waiting`、`routes` 帶 `missing` 的項目。舊版遇到這些項目會整輪丟 `message_not_found`，到過期前不投遞新訊息。
+- Gateway 在 codex queue 途中被終止時，本機副本停在 `dispatching`。每輪輪詢在呼叫 Hub 之前將其釋回未讀（含舊版遺留及已過期者），不重新喚醒，回條 `receipt_detail` 記 `gateway interrupted during codex queue; not re-sent`。
+- Hub 回 `message_not_found` 的單筆不中斷整輪。項目保留到過期並每輪重試，muse-worker.json 對應項記 `missing` 時間；已讀待確認者的回覆一併留在本機。Hub 資料回來後接續投遞、確認與轉送。stderr 另寫一次 `missing on hub <id>`。
+
+無法確認是否已執行的狀態與恢復方式：
+
+| 狀態 | 可觀察到 | 恢復方式 |
+|---|---|---|
+| queue 途中被終止，Codex 可能已收到指標 | 本機未讀、Hub `fetched`、回條含 `gateway interrupted` | Codex 下次 Hook 補收，或 `hail inbox`、`hail read <id>`。回覆前以 `hail msg <id>` 檢查是否回過 |
+| queue 已接受但 Thread 未執行 | 本機未讀、`accepted_by_transport`，Hub `fetched` | 在原 Thread 執行 `hail read <id>` |
+| Hub 查無原信 | muse-worker.json 對應項有 `missing`，回覆停在本機 `queued` | 確認 Gateway 連到正確的 Hub 資料。原信確實遺失時，過期後移除，由寄件者重寄 |
+| 原收件 Thread 已結束 | Hub 未確認，muse-worker.json 的 `waiting` 保留原 owner | 恢復原 Thread。超過訊息有效期（預設 7 天）即移除，由寄件者重寄 |
+| VPS Worker 完成模型回合、尚未保存回覆時被終止 | Hub `fetched`、無回覆 | 重啟後重跑一次唯讀回合，回覆 ID 固定，Hub 只保留一筆 |
+| 任一端離線超過訊息有效期 | Hub 已清除該筆 | 無法追回，由寄件者重寄 |
 
 ### 2026-12-23 Muse 1.2.0 實機驗收
 

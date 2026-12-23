@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawn } from "node:child_process";
 import { setTimeout as wait } from "node:timers/promises";
+import { DatabaseSync } from "node:sqlite";
 import { createHubEventsClient } from "./events-client.mjs";
 
 // 一次性唯讀回合。外部正文只走 stdin，禁止沿用現有終端的權限或對話。
@@ -85,8 +86,30 @@ export function createWorker({ hub, address, state, save, wake = answer, now = D
   return { poll, heartbeat };
 }
 
+// 同一狀態目錄只允許一個 Worker。鎖由作業系統持有，行程被終止時自動釋放。
+export function acquireWorkerLock(file = "muse-worker.lock") {
+  const db = new DatabaseSync(file);
+  try {
+    db.exec("BEGIN EXCLUSIVE");
+  } catch (error) {
+    db.close();
+    if (error.errcode !== 5) throw error;
+    throw Object.assign(Error("Gateway worker already running"), { code: "WORKER_LOCKED" });
+  }
+  return () => db.close();
+}
+
 export async function runWorker(address, { credential, signal } = {}) {
   if (!["local/codex", "yoda/codex"].includes(address)) throw Error("Missing worker address");
+  const release = acquireWorkerLock();
+  try {
+    await runLocked(address, { credential, signal });
+  } finally {
+    release();
+  }
+}
+
+async function runLocked(address, { credential, signal }) {
   const local = address === "local/codex";
   const token = (credential || process.env.HAIL_HUB_MCP_TOKEN || fs.readFileSync("hub.key", "utf8")).trim();
   if (!token) throw Error("Missing Hub credential");

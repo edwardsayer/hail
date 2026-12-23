@@ -1,5 +1,5 @@
 import { createHarnessRegistry } from "../adapters/harness/registry.mjs";
-import { evaluateSessionLiveness, getMessage, getSession, markMessageRead } from "../store.mjs";
+import { evaluateSessionLiveness, getMessage, getSession, markMessageRead, updateDeliveryStatus } from "../store.mjs";
 export function createSessionGateway({ channel, binding, store, hub, thread, state, save, registry = createHarnessRegistry(), now = Date.now }) {
   const { address, peer, label, sender, inbox, deliver, accepts } = channel;
   if (!thread || state.pending || (state.thread && state.thread !== thread))
@@ -20,6 +20,24 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
     });
   };
 
+  // codex queue 途中被終止的副本停在 dispatching，hook 與未讀清單看不到。
+  // 只改本機、不靠 Hub 與檢查點，舊版遺留及已過期的項目也涵蓋。
+  // 無法確認 queue 是否已接受，只釋回未讀，不重新喚醒。Worker 鎖保證沒有別的投遞進行中。
+  function releaseInterrupted() {
+    const stuck = store.db.prepare(
+      "SELECT message_id FROM messages WHERE delivery_status = 'dispatching' AND from_session = ?").all(peer);
+    for (const { message_id } of stuck)
+      updateDeliveryStatus(store.db, message_id, "queued", { receiptDetail: "gateway interrupted during codex queue; not re-sent" });
+  }
+
+  // Hub 查無此信時保留項目到過期，換回正確的 Hub 資料後可繼續。紀錄寫進檢查點。
+  function noteMissing(id, entry) {
+    if (entry.missing) return;
+    entry.missing = now();
+    save(state);
+    console.warn("missing on hub", id);
+  }
+
   async function flush() {
     for (const [id, route] of Object.entries(state.routes)) {
       if (route.expires && route.expires <= now()) {
@@ -31,7 +49,15 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
       if (parent?.to_session !== route.thread || parent.from_session !== peer || parent.room !== "global") continue;
       // Codex queue 接受指標不等於 Agent 已取件。
       if (parent.read_at && !route.acked) {
-        await hub.ackMessage(id);
+        try {
+          await hub.ackMessage(id);
+        } catch (error) {
+          if (error.code !== -32004) throw error;
+          // 回覆一併留在本機，避免送進沒有原信的 Hub。
+          noteMissing(id, route);
+          continue;
+        }
+        delete route.missing;
         route.acked = true;
         save(state);
       }
@@ -72,6 +98,7 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
     if (polling) return;
     polling = true;
     try {
+      releaseInterrupted();
       await flush();
       const next = binding ? binding() : thread;
       if (!next) throw Error("Missing binding");
@@ -90,7 +117,14 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
         if (!live(owner)) continue;
         state.wakes = (state.wakes || []).filter(t => t > now() - 60000);
         if (state.wakes.length >= 3) return;
-        const m = await hub.fetchMessage(id);
+        let m;
+        try {
+          m = await hub.fetchMessage(id);
+        } catch (error) {
+          if (error.code !== -32004) throw error;
+          noteMissing(id, state.waiting[id]);
+          continue;
+        }
         if (m?.message_id !== id || m.from_name !== sender || m.to_name !== address ||
             m.room !== "global" || m.hop_count >= m.max_hops) throw Error("Invalid gateway target");
         if (!live(owner)) continue;

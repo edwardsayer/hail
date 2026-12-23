@@ -1,0 +1,67 @@
+✔ C1 Gateway 離線時 Muse 寄信，恢復後逐筆投遞一次且未讀不 ACK (273.6009ms)
+ℹ {"label":"gateway-offline","cursor":"","rows":[{"id":"504bcb39-3300-46c7-8383-dc84809c3531","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"2dccc4fb-37d5-4664-808f-966a28d96463","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"18544bab-4507-46d0-912b-731b04cbbbb7","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"9141ebec-f0d3-4a02-95ac-fe5a505863cf","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"fadef69e-5912-4d55-8443-2fa9279f4a5f","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"}]}
+ℹ {"label":"recovered","cursor":"c5","rows":[{"id":"504bcb39-3300-46c7-8383-dc84809c3531","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"2dccc4fb-37d5-4664-808f-966a28d96463","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"18544bab-4507-46d0-912b-731b04cbbbb7","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"9141ebec-f0d3-4a02-95ac-fe5a505863cf","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"fadef69e-5912-4d55-8443-2fa9279f4a5f","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+✔ C2 VPS 離線時本機回覆保留，恢復後只送達一次；回應遺失與 Muse 重送不重複 (180.2205ms)
+ℹ {"label":"vps-offline","cursor":"c1","rows":[{"id":"fcd7d715-b0a4-4593-a8bd-d14f174eb222","thread":"thread-a","wakes":1,"local":"replied","hub":"offline"},{"id":"6c84292f-d332-4e18-a795-3fed0281637f","thread":"external:muse:local","wakes":0,"local":"accepted_by_transport","hub":"offline"}]}
+ℹ {"label":"vps-recovered","cursor":"c1","rows":[{"id":"fcd7d715-b0a4-4593-a8bd-d14f174eb222","thread":"thread-a","wakes":1,"local":"replied","hub":"room_acked"},{"id":"6c84292f-d332-4e18-a795-3fed0281637f","thread":"external:muse:local","wakes":0,"local":"replied","hub":"fetched"},{"id":"5626b74d-90cc-443d-a71c-553f15234948","thread":"external:muse:local","wakes":0,"local":"fetched_by_agent","hub":"fetched"}]}
+✔ C3 入列、投遞未讀、已讀未確認三個時點重啟，重播與 ACK 正確 (136.7654ms)
+ℹ {"label":"enqueued-restart","cursor":"","rows":[{"id":"95bc22ae-2799-4e9a-9daf-b8893b8c9317","thread":null,"wakes":0,"local":null,"hub":"queued_at_relay"}]}
+ℹ {"label":"delivered-unread-restart","cursor":"c1","rows":[{"id":"95bc22ae-2799-4e9a-9daf-b8893b8c9317","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+ℹ {"label":"read-unacked-restart","cursor":"c1","rows":[{"id":"95bc22ae-2799-4e9a-9daf-b8893b8c9317","thread":"thread-a","wakes":1,"local":"fetched_by_agent","hub":"room_acked"}]}
+✖ C4 codex queue 進行中被強制終止，重啟後信件可追回且不重送 (344.9127ms)
+ℹ {"label":"killed-during-queue","cursor":"c1","rows":[{"id":"5f44dfcd-ed75-46ca-a092-19ffcbe47e78","thread":"thread-a","wakes":0,"local":"dispatching","hub":"fetched"}]}
+✔ C5 換綁、舊 Thread 結束與重送交錯，舊信仍屬舊收件者 (80.1897ms)
+ℹ {"label":"old-thread-gone","cursor":"c2","rows":[{"id":"5c69a861-e27c-5f55-0049-844ce27a6905","thread":"thread-a","wakes":0,"local":null,"hub":"queued_at_relay"},{"id":"64586b47-6b2c-421e-8874-db4c0f526009","thread":"thread-b","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+ℹ {"label":"old-thread-resumed","cursor":"c2","rows":[{"id":"5c69a861-e27c-5f55-0049-844ce27a6905","thread":"thread-a","wakes":1,"local":"accepted_by_transport","hub":"fetched"},{"id":"64586b47-6b2c-421e-8874-db4c0f526009","thread":"thread-b","wakes":1,"local":"accepted_by_transport","hub":"fetched"}]}
+✖ C6 Hub 上已不存在的訊息不得卡住其他收件與回覆 (59.3119ms)
+✔ C7 Yoda Worker：Hub 中斷與重啟後沿用已落盤回覆，不重跑回合 (113.6177ms)
+ℹ {"label":"yoda","id":"17fd755a-5dec-4e57-bd4b-01bb85a8d797","turns":1,"state":{"wakes":[1798037290579],"lastActivity":1798037290579,"cursor":"c1"}}
+ℹ tests 7
+ℹ suites 0
+ℹ pass 5
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2084.9239
+
+✖ failing tests:
+
+test at test\gateway-lifecycle.test.mjs:190:1
+✖ C4 codex queue 進行中被強制終止，重啟後信件可追回且不重送 (344.9127ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+  + []
+  - [
+  -   '5f44dfcd-ed75-46ca-a092-19ffcbe47e78'
+  - ]
+  
+      at TestContext.<anonymous> (file:///<baseline-80a7f89>/test/gateway-lifecycle.test.mjs:214:10)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [],
+    expected: [ '5f44dfcd-ed75-46ca-a092-19ffcbe47e78' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at test\gateway-lifecycle.test.mjs:246:1
+✖ C6 Hub 上已不存在的訊息不得卡住其他收件與回覆 (59.3119ms)
+  Error [HubEventsError]: message_not_found: d1c2c2ba-9c01-4f11-aeca-0be39eb4c96a
+      at call (file:///<baseline-80a7f89>/src/hub/events-client.mjs:88:13)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async toolCall (file:///<baseline-80a7f89>/src/hub/events-client.mjs:97:20)
+      at async flush (file:///<baseline-80a7f89>/src/hub/session-gateway.mjs:34:9)
+      at async Object.poll (file:///<baseline-80a7f89>/src/hub/session-gateway.mjs:75:7)
+      at async TestContext.<anonymous> (file:///<baseline-80a7f89>/test/gateway-lifecycle.test.mjs:255:3)
+      at async Test.run (node:internal/test_runner/test:1208:7)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:831:7) {
+    code: -32004,
+    status: 0,
+    data: { code: 'message_not_found', message_id: 'd1c2c2ba-9c01-4f11-aeca-0be39eb4c96a' },
+    detail: ''
+  }

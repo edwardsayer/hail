@@ -66,7 +66,7 @@ if (op === "bind") {
       if (!/^[a-f0-9]{64}$/i.test(first[0] || "")) throw Error("SSH unavailable");
       log("connected " + tunnel.pid);
       await runWorker("local/codex", { credential: first[0], signal: abort.signal });
-    } catch (error) { log(error.name); }
+    } catch (error) { log(error.code || error.name); }
     finally {
       clearTimeout(timeout);
       lines.close();
