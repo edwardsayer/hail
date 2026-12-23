@@ -2,6 +2,7 @@
 status: spec
 tags: [hail, cloudbots, muse-bot, polling, webhook, rate-limit, spec]
 history:
+  - "2026-12-23: 共用 Gateway、MCP 1.2 與 Session 交接"
   - "2026-12-18: 建立 Muse Bot 介接規格（外層零推論輪詢檢查、Webhook 模式註冊、喚醒限流與 hop_count Loop Guard）"
 ---
 # Muse Bot 介接規格（外層低頻輪詢／Webhook 雙模橋接）
@@ -107,4 +108,4 @@ Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的�
 - hail_inbox 的 unacked_only 預設 false。設為 true 時先排除已確認項，再分頁。補查未確認請從起點查起。hail_presence 的 last_activity_at 取自工作階段或處理紀錄，與心跳 last_seen_at 分開，未知為 null。
 - 已授權的 JSON-RPC 操作錯誤包含 code、message、data.retryable、data.request_id。初始化版本沿用協商，未知版本可回支援版本。HTTP 驗證失敗仍用狀態碼。
 - 指標已被 Codex queue 接受時 Hook 不再自動讀取，須由 hail read 明確取件。Queue 未接受仍可由 Hook 補收。已接受但未執行的訊息保留在本機未讀。
-- 以 node bin/hail-gateway.mjs bind [完整 Thread ID] 建立或更新目前使用者的 ~/.hail/gateway/binding.json。不給 ID 時使用 CODEX_THREAD_ID。舊訊息仍由原收件 Session 回覆，新訊息依新綁定。請保留同目錄的 muse-worker.json。執行 node bin/hail-gateway.mjs run yoda@yoda 或用 bin/install-gateway.ps1 安裝 Windows 使用者登入工作 Hail-Local-Gateway，兩者擇一。SSH 以現有使用者設定登入並讀取測試部署目錄的私有憑證，失敗五秒後重連。登入工作用 Start-ScheduledTask 啟動，Stop-ScheduledTask 停止。不得同時執行舊的手動轉送及 Worker。
+- 以 node bin/hail-gateway.mjs bind [完整 Thread ID] 建立或更新目前使用者的 ~/.hail/gateway/binding.json。不給 ID 時使用 CODEX_THREAD_ID。交接生效點為 Worker 完成 Hub 舊信封分頁並保存綁定。bind 逾時或首次尚未啟動時以退出碼 2 回報待生效，離線期間不能假定已換綁。原收件者負責生效前的訊息，生效後的訊息依新綁定。請保留同目錄的 muse-worker.json。執行 node bin/hail-gateway.mjs run yoda@yoda 或用 bin/install-gateway.ps1 安裝 Windows 使用者登入工作 Hail-Local-Gateway，兩者擇一。SSH 以現有使用者設定登入並讀取測試部署目錄的私有憑證，失敗五秒後重連。登入工作用 Start-ScheduledTask 啟動，Stop-ScheduledTask 停止。不得同時執行舊的手動轉送及 Worker。

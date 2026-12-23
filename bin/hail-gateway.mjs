@@ -23,7 +23,22 @@ if (op === "bind") {
   const tmp = "binding." + process.pid + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify({ thread }), { mode: 0o600 });
   fs.renameSync(tmp, "binding.json");
-  console.log("hail-main -> " + thread);
+  // 寫入要求不等於交接成功。以 Worker 保存完舊收件者後的游標檔為準。
+  const deadline = Date.now() + 10000;
+  for (;;) {
+    const active = fs.existsSync("muse-worker.json") &&
+      JSON.parse(fs.readFileSync("muse-worker.json", "utf8")).thread;
+    if (active === thread) {
+      console.log("hail-main -> " + thread);
+      break;
+    }
+    if (Date.now() >= deadline || !active) {
+      console.error("已登記，尚未生效。Gateway 完成交接前，新訊息仍屬原收件者。");
+      process.exitCode = 2;
+      break;
+    }
+    await delay(250);
+  }
 } else if (op === "run") {
   if (!fs.existsSync("binding.json")) throw Error("請先執行 bind");
   if (process.argv[5]) process.env.CODEX_BIN = process.argv[5];

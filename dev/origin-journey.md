@@ -102,3 +102,6 @@ Meta Muse 首次透過公開 MCP 入口回報延遲與身分對應問題。實�
 ### 2026-12-23，hail-main 接回原生 Session
 
 先前自動推論未共用主對話上下文。本機改用完整 Codex Thread ID 綁定，沿用既有 Hail 指標、Hook 與 Queue，並將原生 hail reply 依照原訊息 ID 送回 Hub。公網測試 NATIVE-1223 已由正在進行的對話實際接收和回覆。VPS 仍維持獨立推論。
+
+### 2026-12-23，Gateway 責任分層
+雲端 Adapter 負責供應商協定與授權，共用 Gateway 負責冪等、游標與收件人交接。本機沿用 Agent 及 Workspace 的投遞能力。SSH 重新連線後保留舊收件人，投遞成功的 Codex 指標避免由 Hook 同時消費。
