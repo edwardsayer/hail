@@ -8,9 +8,9 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
   state.routes ??= {};
   for (const route of Object.values(state.routes)) route.thread ??= thread;
   save(state);
-  const live = () => {
-    const target = getSession(store.db, thread);
-    return target?.session_id === thread && accepts(target) && target.room === "global" &&
+  const live = (owner = thread) => {
+    const target = getSession(store.db, owner);
+    return target?.session_id === owner && accepts(target) && target.room === "global" &&
       target.role !== "writer" && evaluateSessionLiveness(target).live;
   };
   const heartbeat = async () => {
@@ -48,45 +48,60 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
     }
   }
 
+  // 先把切換前已入 Hub 的訊息依游標綁到原收件者，再接受新綁定。
+  // 不以兩台主機的牆鐘決定歸屬，也不讓離線的舊收件者阻塞新投遞。
+  state.waiting ??= {};
+  async function collect() {
+    const page = await hub.list({ to: address, cursor: state.cursor, limit: 50 });
+    for (const item of page.items) {
+      if (item.to_name === address && item.room === "global" && item.from_name === sender &&
+          !item.room_ack_at && item.hop_count < item.max_hops) {
+        if (!/^[a-f0-9-]{36}$/i.test(item.message_id)) throw Error("Invalid gateway message id");
+        state.waiting[item.message_id] ??= { owner: thread, expires: item.expires_at };
+      }
+    }
+    if (page.items.length) {
+      state.cursor = page.items.at(-1).cursor;
+      save(state);
+    }
+    return page.hasMore;
+  }
+
   let polling = false;
   async function poll() {
     if (polling) return;
     polling = true;
     try {
-      if (binding) {
-        const next = binding();
-        if (!next) throw Error("Missing binding");
-        if (thread !== next) {
-          state.thread = thread = next;
-          save(state);
-        }
-      }
       await flush();
-      if (!live()) return;
-      const page = await hub.list({ to: address, cursor: state.cursor, limit: 20 });
-      for (const item of page.items) {
-        if (item.to_name === address && item.room === "global" && item.from_name === sender &&
-            !item.room_ack_at && item.hop_count < item.max_hops) {
-          if (!live()) return;
-          state.wakes = (state.wakes || []).filter(t => t > now() - 60000);
-          if (state.wakes.length >= 3) return;
-          const id = item.message_id;
-          if (!/^[a-f0-9-]{36}$/i.test(id)) throw Error("Invalid gateway message id");
-          const m = await hub.fetchMessage(id);
-          if (m?.message_id !== id || m.from_name !== item.from_name || m.to_name !== address ||
-              m.room !== "global" || !live()) throw Error("Invalid gateway target");
-          if (binding && binding() !== thread) return;
-          state.wakes.push(now());
+      const next = binding ? binding() : thread;
+      if (!next) throw Error("Missing binding");
+      if (thread !== next) {
+        if (await collect()) return;
+        state.thread = thread = next;
+        save(state);
+      }
+      if (live()) await collect();
+      for (const [id, { owner, expires }] of Object.entries(state.waiting)) {
+        if (expires && expires <= now()) {
+          delete state.waiting[id];
           save(state);
-          const prior = getMessage(store.db, id);
-          const owner = prior?.to_session || thread;
-          const [result] = await deliver({ store, registry, thread: owner, message: m });
-          const stored = getMessage(store.db, id);
-          if (!result.ok || stored?.message_id !== id || stored.to_session !== owner || stored.from_session !== peer)
-            throw Error("Session dispatch failed");
-          state.routes[id] = { thread: owner, askId: m.ask_id, expires: m.expires_at, acked: false };
+          continue;
         }
-        state.cursor = item.cursor;
+        if (!live(owner)) continue;
+        state.wakes = (state.wakes || []).filter(t => t > now() - 60000);
+        if (state.wakes.length >= 3) return;
+        const m = await hub.fetchMessage(id);
+        if (m?.message_id !== id || m.from_name !== sender || m.to_name !== address ||
+            m.room !== "global" || m.hop_count >= m.max_hops) throw Error("Invalid gateway target");
+        if (!live(owner)) continue;
+        state.wakes.push(now());
+        save(state);
+        const [result] = await deliver({ store, registry, thread: owner, message: m });
+        const stored = getMessage(store.db, id);
+        if (!result.ok || stored?.message_id !== id || stored.to_session !== owner || stored.from_session !== peer)
+          throw Error("Session dispatch failed");
+        state.routes[id] = { thread: owner, askId: m.ask_id, expires: m.expires_at, acked: false };
+        delete state.waiting[id];
         save(state);
       }
     } finally { polling = false; }

@@ -161,11 +161,14 @@ test("hail-main 綁定真實 thread，指標取件後才 ACK，原生 reply 回�
     to: m.from_session, text: "answer", askId: m.message_id, replyToId: m.message_id
   });
   assert.equal(result.ok, true);
+  store.db.prepare("UPDATE sessions SET status='offline' WHERE session_id=?").run(thread);
+  const oldMail = await call("hail_send", { to: "hail-main", text: "before switch" });
   const resumed = createSessionWorker({ ...options, binding: () => "old-thread" });
   await resumed.poll();
   await resumed.poll();
   const { messages } = await call("hail_inbox");
   assert.equal(messages.length, 1);
+  assert.equal(state.waiting[oldMail.id].owner, thread);
   assert.equal(messages[0].text, "answer");
   assert.equal(messages[0].reply_to_id, sent.id);
   assert.ok(getMessage(store.db, result.message_id).read_at);
@@ -180,6 +183,10 @@ test("hail-main 綁定真實 thread，指標取件後才 ACK，原生 reply 回�
   const old = { ...agent, session_id: "old-thread", name: "hail-main" };
   const fallbackHook = runHook(store, old, { event: "PostToolUse" });
   assert.deepEqual(fallbackHook.messages.map(m => m.message_id), [fallback.id]);
+  upsertSession(store.db, agent);
+  state.wakes = [];
+  await resumed.poll();
+  assert.equal(getMessage(store.db, oldMail.id).to_session, thread);
 });
 
 test("Cloud Gateway 1.2 冪等、Ask 關聯、未確認分頁及錯誤契約", async t => {
@@ -200,6 +207,9 @@ test("Cloud Gateway 1.2 冪等、Ask 關聯、未確認分頁及錯誤契約", a
   assert.equal(error.code, -32602);
   assert.equal(error.data.retryable, false);
   assert.equal(error.data.request_id, response.headers.get("x-request-id"));
+  const capped = insertHubMessage(db, { from: first.to, to: "muse", text: "limit", hop_count: 4, max_hops: 5 });
+  await assert.rejects(call("hail_send", { to: first.to, text: "late", reply_to_id: capped.message_id }), /32602/);
+  await call("hail_ack", { message_id: capped.message_id });
   const notification = await call("hail_send", { to: "hail-main", text: "note", expects_reply: false });
   assert.equal(notification.ask_id, null);
   const reply = await client.send({ to: "muse", from: first.to, text: "answer", ask_id: first.ask_id, reply_to_id: first.id });
@@ -210,5 +220,5 @@ test("Cloud Gateway 1.2 冪等、Ask 關聯、未確認分頁及錯誤契約", a
   assert.equal(page.messages.length, 10);
   assert.ok(page.messages.every(m => !m.room_ack_at));
   assert.equal((await call("hail_inbox", { unacked_only: true, cursor: page.next_cursor })).messages.length, 1);
-  assert.equal((await call("hail_inbox")).messages[0].id, reply.message_id);
+  assert.ok((await call("hail_inbox")).messages.some(m => m.id === reply.message_id));
 });

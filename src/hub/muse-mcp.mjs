@@ -72,7 +72,7 @@ function invoke(db, name, args) {
     case "hail_send": {
       if (args.reply_to_id) {
         const parent = inbound(args.reply_to_id);
-        check(parent.from_name === to && parent.hop_count < parent.max_hops);
+        check(parent.from_name === to && parent.hop_count + 1 < parent.max_hops);
       }
       return sendCloudMessage(db, { namespace: "muse", sender: "muse/muse", to, args });
     }
