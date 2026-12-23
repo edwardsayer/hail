@@ -1,5 +1,5 @@
 import { createHarnessRegistry } from "../adapters/harness/registry.mjs";
-import { evaluateSessionLiveness, getMessage, getSession, markMessageRead } from "../store.mjs";
+import { evaluateSessionLiveness, getMessage, getSession, markMessageRead, updateDeliveryStatus } from "../store.mjs";
 export function createSessionGateway({ channel, binding, store, hub, thread, state, save, registry = createHarnessRegistry(), now = Date.now }) {
   const { address, peer, label, sender, inbox, deliver, accepts } = channel;
   if (!thread || state.pending || (state.thread && state.thread !== thread))
@@ -31,7 +31,12 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
       if (parent?.to_session !== route.thread || parent.from_session !== peer || parent.room !== "global") continue;
       // Codex queue 接受指標不等於 Agent 已取件。
       if (parent.read_at && !route.acked) {
-        await hub.ackMessage(id);
+        try {
+          await hub.ackMessage(id);
+        } catch (error) {
+          if (error.code !== -32004) throw error;
+          console.warn("missing on hub", id);
+        }
         route.acked = true;
         save(state);
       }
@@ -87,10 +92,24 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
           save(state);
           continue;
         }
+        // codex queue 途中被終止的副本停在 dispatching，hook 與未讀清單看不到。
+        // 無法確認 queue 是否已接受，只釋回未讀，不重新喚醒。Worker 鎖保證沒有別的投遞進行中。
+        if (getMessage(store.db, id)?.delivery_status === "dispatching")
+          updateDeliveryStatus(store.db, id, "queued", { receiptDetail: "gateway interrupted during codex queue; not re-sent" });
         if (!live(owner)) continue;
         state.wakes = (state.wakes || []).filter(t => t > now() - 60000);
         if (state.wakes.length >= 3) return;
-        const m = await hub.fetchMessage(id);
+        let m;
+        try {
+          m = await hub.fetchMessage(id);
+        } catch (error) {
+          if (error.code !== -32004) throw error;
+          // Hub 已無此信，無從投遞；留下紀錄後移出佇列，避免擋住後面的收件。
+          console.warn("missing on hub", id);
+          delete state.waiting[id];
+          save(state);
+          continue;
+        }
         if (m?.message_id !== id || m.from_name !== sender || m.to_name !== address ||
             m.room !== "global" || m.hop_count >= m.max_hops) throw Error("Invalid gateway target");
         if (!live(owner)) continue;
