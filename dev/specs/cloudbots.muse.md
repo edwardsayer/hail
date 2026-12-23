@@ -68,7 +68,7 @@ history:
 - `test/cloudbots-muse.test.mjs`：無新訊息零喚醒、metadata-only check 無副作用、fetch+ack 回條、
   cursor 狀態續傳、喚醒限流（超限不取件不推進）、注入時鐘窗過放行、Loop Guard 上限、Muse 回覆與 task completed、
   本機 pointer/taint 喚醒、CLI check/pull、webhook 模式註冊（env-only 憑證）。
-- 2026-12-23 已收到 Meta Muse 經 MCP 發送的測試與問題回報。新版六工具以公開 HTTPS 測試客戶端驗收，尚待 Muse 網頁端複測。
+- 2026-12-23 已收到 Meta Muse 經 MCP 發送的測試與問題回報。Muse 網頁端已完成 1.2.0 複測，詳見下方驗收紀錄。
 - Webhook 模式仍需宿主提供可達 endpoint 與（建議）HMAC secret env。
 
 ## 受限的 Muse MCP 入口與自動回覆（2026-12-23）
@@ -109,3 +109,7 @@ Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的�
 - 已授權的 JSON-RPC 操作錯誤包含 code、message、data.retryable、data.request_id。初始化版本沿用協商，未知版本可回支援版本。HTTP 驗證失敗仍用狀態碼。
 - 指標已被 Codex queue 接受時 Hook 不再自動讀取，須由 hail read 明確取件。Queue 未接受仍可由 Hook 補收。已接受但未執行的訊息保留在本機未讀。
 - 以 node bin/hail-gateway.mjs bind [完整 Thread ID] 建立或更新目前使用者的 ~/.hail/gateway/binding.json。不給 ID 時使用 CODEX_THREAD_ID。交接生效點為 Worker 完成 Hub 舊信封分頁並保存綁定。bind 逾時或首次尚未啟動時以退出碼 2 回報待生效，離線期間不能假定已換綁。原收件者負責生效前的訊息，生效後的訊息依新綁定。請保留同目錄的 muse-worker.json。執行 node bin/hail-gateway.mjs run yoda@yoda 或用 bin/install-gateway.ps1 安裝 Windows 使用者登入工作 Hail-Local-Gateway，兩者擇一。SSH 以現有使用者設定登入並讀取測試部署目錄的私有憑證，失敗五秒後重連。登入工作用 Start-ScheduledTask 啟動，Stop-ScheduledTask 停止。不得同時執行舊的手動轉送及 Worker。
+
+### 2026-12-23 Muse 1.2.0 實機驗收
+
+Muse 以 2025-06-18 完成工具刷新、心跳與活動分離、冪等重送、Ask 回覆關聯與未確認清單驗證。Hub c39 僅一筆請求，重送沿用 ID 與游標。c40 回覆 42，沿用 muse:muse12real，確認後清單為空。c41 為實機報告。由請求入列起算，橋接取件 2.0 秒、確認 23.5 秒、回覆建立 35.7 秒。2025-11-25 初始化及結構化錯誤僅由獨立 HTTPS 客戶端驗證。
