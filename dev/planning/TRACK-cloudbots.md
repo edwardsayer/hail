@@ -10,6 +10,7 @@ history:
   - "2026-12-18: cloudbots.webhook-adapter 完成並歸檔（merge 977d3ea；master 5276175 整合後 129/129 通過）"
   - "2026-12-18: 依 2026-12-17 22:39 使用者授權，cloudbots.openai-dot-mcp-events / claude-duet-mcp-tasks / muse-bot-bridge 轉 doing，R1 實作與測試完成（worktree feat/cloudbots，全量 135/135），待審查與申請 master 合併時段"
   - "2026-12-19: Dot、Duet、Muse 三項完成獨立盲審與使用者風險核准，合併 feat/cloudbots（master merge a74f84e，基線 bff5e42），全量 135/135（20 檔）通過，三項 stage 完成並歸檔"
+  - "2026-12-24: 立案 muse-outbound"
 ---
 # Track: cloudbots — 雲端／外部 Bot 介接（Webhook、Muse、OpenAI Dot、Claude Duet）
 
@@ -29,6 +30,7 @@ history:
 |---|---|
 | [cloudbots.gateway-reliability](../archive/stages/STAGE-cloudbots.gateway-reliability.md) | 已完成並歸檔， Gateway 續傳、Session 綁定與去重 |
 | [cloudbots.mcp-12](../archive/stages/STAGE-cloudbots.mcp-12.md) | 已完成並歸檔， 共用通訊欄位、錯誤及 Muse 實機回歸 |
+| [cloudbots.muse-outbound](STAGE-cloudbots.muse-outbound.md) | 寄不出去明確回報；主動寄信 Muse 的授權與回覆歸屬 |
 
 ## 限制
 - 所有外部雲端 Bot 傳入本機的訊息一律視同不可信／跨信任邊界來源，必須經 Pointer Envelope 門鈴與 `core.security-difc-governance` 規則管控，禁止直接作為未隔離的終端指令注入。

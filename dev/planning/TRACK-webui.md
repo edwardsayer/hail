@@ -8,16 +8,17 @@ specs:
   - specs/proposals/cloud-relay-and-mcp-federation-proposal.md
 history:
   - "2026-12-17: 依使用者規劃建立 webui 軌（部署狀態、連線拓蹼、訊息傳輸狀態）"
+  - "2026-12-24: 立案 local-observation-fix，更正倉庫路徑"
 ---
 # Track: webui — Hail 觀測儀表板（部署狀態、連線拓蹼、訊息傳輸狀態）
 
 ## 0. 預設工作目錄（stage 可覆寫）
 | 項目 | 內容 |
 |---|---|
-| 路徑 | `D:\GitDev\hail` |
+| 路徑 | `D:\GitDev\cortex\hail` |
 | 分支 | `master` |
-| 產品 repo | `D:\GitDev\hail` |
-| 規劃根 | `D:\GitDev\hail\dev` |
+| 產品 repo | `D:\GitDev\cortex\hail` |
+| 規劃根 | `D:\GitDev\cortex\hail\dev` |
 
 ## 1. 目標
 提供唯讀視覺化觀測介面（`hail ui`），集中呈現三類營運與除錯現場資訊：
@@ -31,6 +32,7 @@ history:
 | `webui.architecture-and-prototype` | （已歸檔，Prototype v2 rev `65bc398b8f54` 已核准）WebUI 遙測契約規格（`dev/specs/webui.dashboard.md`）與互動式 HTML 原型設計 |
 | `webui.local-dashboard-mvp` | （2026-12-17 已完成並歸檔，master merge `2b77378`）本機唯讀 WebUI Server（`hail ui`）：部署狀態、本機拓蹼與訊息回條追蹤 |
 | `webui.federated-topology-monitor` | （2026-12-17 已完成並歸檔，master merge `64d237c`）擴充遠端 `ssh`/`via`/`mcp`、Cloud Relay Hub 游標與 Cloudbots 狀態監控視圖；八階回條時間軸 |
+| [webui.local-observation-fix](STAGE-webui.local-observation-fix.md) | 本機診斷正確性：Gateway／Hub 快照、Muse 節點、未知 workspace、Cloudbot 狀態 |
 
 ## 限制
 - **嚴格唯讀與零專案污染**：WebUI 僅作為本機／使用者層級觀測面板，不得對 `hail.db` 做隱式寫入或修改目標專案設定；API 嚴禁洩漏 `ANTIGRAVITY_CSRF_TOKEN`、Webhook HMAC Secret 或完整高敏訊息原文（預設僅顯示 metadata／受控摘要）。
