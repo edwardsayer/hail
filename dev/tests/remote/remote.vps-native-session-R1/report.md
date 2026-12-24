@@ -24,9 +24,23 @@ Yoda 的 Codex 沙箱無法執行 shell（`bwrap: loopback: Failed RTM_NEWADDR: 
 
 `reply_to_id` 四次皆等於原信完整 ID。
 
+## Muse 往返（使用者核准重啟服務後操作）
+
+`hail-test-muse.service` 換上本分支的 `muse-mcp.mjs`，以 drop-in 設 `HAIL_MUSE_SESSION_PEER=hail-yoda-session=yoda/session` 後重啟。下列取自 Hub 與隔離實例的資料庫，時間為 UTC，與 Muse 端回報一致。
+
+| 輪次 | 原信 → 回覆（游標） | 結果 |
+|---|---|---|
+| 第一輪：給代號 MUSE-2718225790 | e5930a34 (c55, 02:17:38) → 99d60aff (c56, 02:17:47) | 回「已記住」 |
+| 第二輪：另送新訊息詢問 | 3d376f56 (c57, 02:18:10) → fcb9215e (c58, 02:23:26) | 回出同一代號 |
+
+兩則原信與兩則回覆皆 `room_acked`，`reply_to_id` 等於原信完整 ID，進同一個 Thread（01a2a5a8…）。
+
+## 回合延遲
+
+三個回合約 5 分鐘才完成（含本機第二輪與 Muse 第二輪）。Codex 日誌在這三個回合各有一筆 `stream disconnected - retrying sampling request (1/5)`（01:34:37、02:17:40、02:23:20）。其中 02:23:20 重試後 6 秒回覆建立；02:17:40 那筆發生在很快完成的回合。推測慢回合是串流停住、到閒置逾時才重試，屬 Codex 0.153.4 與模型服務之間，不在 Hail 投遞段；未進一步驗證。
+
 ## 未驗
 
-- Muse 往返兩輪（需重啟現用 Muse MCP 服務並由使用者操作 Muse）。
 - 本機 Gateway（`local/codex`）到本機真實 Codex Thread 的投遞：本次本機端只當寄件者。
 - 切斷現用 Gateway 的通道、VPS 重啟、長時間離線。
 - Codex 版本升級後的相容性（啟動時出現更新提示，需選 Skip；本次未升級）。
