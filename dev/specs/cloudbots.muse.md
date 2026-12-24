@@ -2,6 +2,7 @@
 status: spec
 tags: [hail, cloudbots, muse-bot, polling, webhook, rate-limit, spec]
 history:
+  - "2026-12-24: VPS 持續性 Codex Session（選用）與受限收發工具"
   - "2026-12-23: Gateway 故障恢復、單一 Worker 鎖與不確定狀態"
   - "2026-12-23: 共用 Gateway、MCP 1.2 與 Session 交接"
   - "2026-12-18: 建立 Muse Bot 介接規格（外層零推論輪詢檢查、Webhook 模式註冊、喚醒限流與 hop_count Loop Guard）"
@@ -103,7 +104,7 @@ MCP 初始化支援 2025-11-25、2025-06-18、2025-03-26、2024-11-05。未知�
 
 ## Gateway 共用協定 1.2（2026-12-23）
 
-Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的參數進入 sendCloudMessage。供應商的驗證、事件或任務協議、身分對應和收件範圍由雲端 Adapter 決定。Hub 維護訊息、事件、回條、任務與心跳。Session Gateway 以 channel 注入收件人檢查、投遞函式與外部資訊流標籤。Agent 和 Workspace Adapter 分別處理推論端與宿主的喚醒、能力及備援。VPS 獨立推論模式仍是專用 Worker，尚未改成持續性 Session。
+Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的參數進入 sendCloudMessage。供應商的驗證、事件或任務協議、身分對應和收件範圍由雲端 Adapter 決定。Hub 維護訊息、事件、回條、任務與心跳。Session Gateway 以 channel 注入收件人檢查、投遞函式與外部資訊流標籤。Agent 和 Workspace Adapter 分別處理推論端與宿主的喚醒、能力及備援。VPS 獨立推論模式仍是專用 Worker。持續性 Session 是另一個收件地址的選用模式，見下節。
 
 - hail_send 支援 expects_reply（新訊息預設 true，回覆預設 false）、ask_id（英數、底線、連字號，最長 96，回傳帶 muse: 前綴）與 idempotency_key（最長 128）。同發件者在 Hub 保留期間重送同鍵會沿用原 ID。改變內容或目標回 -32009。新請求不得重用既有任務 ID。
 - hail_inbox 的 unacked_only 預設 false。設為 true 時先排除已確認項，再分頁。補查未確認請從起點查起。hail_presence 的 last_activity_at 取自工作階段或處理紀錄，與心跳 last_seen_at 分開，未知為 null。
@@ -130,6 +131,16 @@ Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的�
 | 原收件 Thread 已結束 | Hub 未確認，muse-worker.json 的 `waiting` 保留原 owner | 恢復原 Thread。超過訊息有效期（預設 7 天）即移除，由寄件者重寄 |
 | VPS Worker 完成模型回合、尚未保存回覆時被終止 | Hub `fetched`、無回覆 | 重啟後重跑一次唯讀回合，回覆 ID 固定，Hub 只保留一筆 |
 | 任一端離線超過訊息有效期 | Hub 已清除該筆 | 無法追回，由寄件者重寄 |
+
+### VPS 持續性 Session（選用）
+
+實作：`src/hub/session-runner.mjs`、`src/hub/session-mcp.mjs`。驗收：`test/session-runner.test.mjs`。原 Worker 與 `yoda/codex` 不變，本模式使用另一個收件地址，停掉接收程式即回到只由原 Worker 收件。
+
+- 專用 `HAIL_HOME` 內放 `session-config.json`：`url`、`address`、`tokenFile`、`senders`（每個來源一組 `sender` 與回覆 `inbox`）。各來源共用同一個 Thread，彼此的內容看得到。
+- `session-runner.mjs bind <threadId> <codexPid>` 指定收件 Thread，`session-runner.mjs run` 收件。以 PID 判斷存活，Codex 結束後不投遞；同一 Thread 以 `codex resume` 恢復後重新 `bind`，期間的信補投一次。PID 被其他程序重用時會誤判存活。
+- 同一 `HAIL_HOME` 只允許一個接收程式（`session-runner.lock`）。
+- Codex 以關閉 shell 與其他工具的方式啟動，只掛 `session-mcp.mjs` 的 `hail_read`、`hail_reply`（`default_tools_approval_mode="approve"`）。工具只能讀、回寄給本 Thread 的外部信，每封回一次。指標信封裡的 `hail read`、`hail reply` 由這兩個工具代替。
+- Muse 要寄到本模式時，Muse MCP 以環境變數 `HAIL_MUSE_SESSION_PEER=<別名>=<地址>` 加開收件人，需重啟該服務。未設定時只有原本兩個收件人。
 
 ### 2026-12-23 Muse 1.2.0 實機驗收
 
