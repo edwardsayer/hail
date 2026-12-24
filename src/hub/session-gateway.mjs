@@ -1,7 +1,7 @@
 import { createHarnessRegistry } from "../adapters/harness/registry.mjs";
 import { evaluateSessionLiveness, getMessage, getSession, markMessageRead, updateDeliveryStatus } from "../store.mjs";
 export function createSessionGateway({ channel, binding, store, hub, thread, state, save, registry = createHarnessRegistry(), now = Date.now }) {
-  const { address, peer, label, sender, inbox, deliver, accepts } = channel;
+  const { address, peer, label, sender, inbox, deliver, accepts, requireAccept = false } = channel;
   if (!thread || state.pending || (state.thread && state.thread !== thread))
     throw Error("Missing binding or incompatible gateway checkpoint");
   state.thread = thread;
@@ -134,6 +134,11 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
         const stored = getMessage(store.db, id);
         if (!result.ok || stored?.message_id !== id || stored.to_session !== owner || stored.from_session !== peer)
           throw Error("Session dispatch failed");
+        // 沒有 Hook／收件匣兜底的收件端，queue 未接受就留在待投遞清單，受每分鐘上限重送。
+        if (requireAccept && !stored.read_at && stored.delivery_status !== "accepted_by_transport") {
+          console.warn("notify not accepted, will retry", id, stored.receipt_detail);
+          continue;
+        }
         state.routes[id] = { thread: owner, askId: m.ask_id, expires: m.expires_at, acked: false };
         delete state.waiting[id];
         save(state);

@@ -11,6 +11,7 @@ work=$(pwd)
 exec "${CODEX_BIN:-codex}" "$@" --no-alt-screen --sandbox read-only --ask-for-approval never \
   --disable shell_tool --disable unified_exec --disable apps --disable multi_agent \
   --disable browser_use --disable computer_use --disable image_generation --disable view_image \
+  --disable hooks \
   -c 'agents.enabled=false' \
   -c 'web_search="disabled"' \
   -c "projects.\"$work\".trust_level=\"trusted\"" \

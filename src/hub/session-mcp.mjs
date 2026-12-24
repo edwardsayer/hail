@@ -17,12 +17,12 @@ export const SESSION_TOOLS = [
     { message_id: id, text: { type: "string", minLength: 1, maxLength: 2000 } })
 ];
 
-export function createSessionTools({ store, thread, registry = createHarnessRegistry() }) {
+// threads：本 HAIL_HOME 綁定過的 Thread。換綁後舊 Thread 仍能讀、回已投給自己的信。
+export function createSessionTools({ store, threads, registry = createHarnessRegistry() }) {
   return async function call(name, args = {}) {
-    const me = getSession(store.db, thread());
-    const message = me && typeof args.message_id === "string" && getMessage(store.db, args.message_id);
-    if (!message || message.message_id !== args.message_id || message.to_session !== me.session_id ||
-        !message.from_session.startsWith("external:"))
+    const message = typeof args.message_id === "string" && getMessage(store.db, args.message_id);
+    const me = message && threads().includes(message.to_session) && getSession(store.db, message.to_session);
+    if (!me || message.message_id !== args.message_id || !message.from_session.startsWith("external:"))
       throw new RpcError(-32602, "Unavailable message");
     if (name === "hail_read") {
       await readMessageById(store, me, message.message_id);
@@ -61,7 +61,7 @@ if (import.meta.main) {
   const store = openStore();
   const binding = path.join(resolveHomeDir(), "session.json");
   const handle = createSessionMcp(createSessionTools({ store,
-    thread: () => process.env.HAIL_SESSION_ID || JSON.parse(fs.readFileSync(binding, "utf8")).thread }));
+    threads: () => JSON.parse(fs.readFileSync(binding, "utf8")).threads }));
   for await (const line of createInterface({ input: process.stdin })) {
     if (!line.trim()) continue;
     let request;

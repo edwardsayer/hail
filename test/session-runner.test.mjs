@@ -8,9 +8,12 @@ import { once } from "node:events";
 import { createMuseServer } from "../src/hub/muse-mcp.mjs";
 import { startHubServer } from "../src/hub/server.mjs";
 import { createHubEventsClient } from "../src/hub/events-client.mjs";
-import { createSessionRunner, bindSession } from "../src/hub/session-runner.mjs";
+import { createSessionRunner, bindSession, runSession, REQUIRED_CODEX_ARGS } from "../src/hub/session-runner.mjs";
+import { createSessionChannel } from "../src/hub/muse-session.mjs";
+import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
 import { createSessionTools, createSessionMcp, SESSION_TOOLS } from "../src/hub/session-mcp.mjs";
 import { openStore, upsertSession, getMessage } from "../src/store.mjs";
+import { dispatchMessage } from "../src/router.mjs";
 
 const ADDRESS = "yoda/session";
 const SENDERS = { muse: { sender: "muse/muse", inbox: "muse" }, local: { sender: "local/r3", inbox: "local/r3" } };
@@ -30,10 +33,12 @@ async function fixture(t) {
       return { status: "accepted_by_transport", detail: "codex queue accepted the message" };
     }
   };
-  const start = () => createSessionRunner({ hub: client, address: ADDRESS, senders: SENDERS, store, registry,
+  const start = (useRegistry = registry) => createSessionRunner({ hub: client, address: ADDRESS, senders: SENDERS,
+    store, registry: useRegistry,
     binding: () => JSON.parse(fs.readFileSync(path.join(tmp, "session.json"), "utf8")).thread,
     load: key => JSON.parse(disk[key] || "{}"), save: (key, value) => { disk[key] = JSON.stringify(value); } });
-  const tools = createSessionTools({ store, registry, thread: () => "thread-r3-a" });
+  const threads = () => JSON.parse(fs.readFileSync(path.join(tmp, "session.json"), "utf8")).threads;
+  const tools = createSessionTools({ store, registry, threads });
   const send = async (key, text) => (await client.send({ to: ADDRESS, from: SENDERS[key].sender,
     from_machine: SENDERS[key].sender.split("/")[0], text, expects_reply: true })).message_id;
   const replies = async key => {
@@ -96,7 +101,7 @@ test("受限工具只能讀、回自己 Thread 的外部信", async t => {
   await assert.rejects(f.tools("hail_read", { message_id: id.slice(0, 8) }), /Unavailable/);
   await assert.rejects(f.tools("hail_read", {}), /Unavailable/);
   upsertSession(f.store.db, { session_id: "other-thread", name: "other", harness: "codex", cwd: f.tmp, pid: process.pid });
-  const other = createSessionTools({ store: f.store, registry: f.registry, thread: () => "other-thread" });
+  const other = createSessionTools({ store: f.store, registry: f.registry, threads: () => ["other-thread"] });
   await assert.rejects(other("hail_read", { message_id: id }), /Unavailable/);
   assert.deepEqual(SESSION_TOOLS.map(x => x.name), ["hail_read", "hail_reply"]);
   const rpc = createSessionMcp(f.tools);
@@ -135,4 +140,111 @@ test("Muse MCP 加開 Session 別名後可往返；未設定時拒絕該收件�
   const { messages } = await muse("hail_inbox");
   assert.deepEqual(messages.map(m => [m.text, m.reply_to_id]), [["back to muse", id]]);
   assert.equal((await muse("hail_fetch", { message_id: id })).delivery, "room_acked");
+});
+
+const woken = f => f.wakes.filter(w => !w.thread.startsWith("external:"));
+const local = (f, id) => getMessage(f.store.db, id);
+
+test("codex queue 不可用時保留待投遞，恢復後通知一次", async t => {
+  const f = await fixture(t);
+  const before = process.env.CODEX_BIN;
+  process.env.CODEX_BIN = path.join(f.tmp, "no-such-codex");
+  t.after(() => { if (before === undefined) delete process.env.CODEX_BIN; else process.env.CODEX_BIN = before; });
+  const warn = t.mock.method(console, "warn", () => {});
+  const broken = f.start(createHarnessRegistry());
+  const id = await f.send("muse", "queue broken");
+  await broken.poll();
+  await broken.poll();
+  assert.equal(local(f, id).delivery_status, "queued");
+  assert.match(local(f, id).receipt_detail, /codex queue unavailable/);
+  assert.ok(warn.mock.calls.length >= 2, "每次重送失敗都留紀錄");
+  const runner = f.start();
+  await runner.poll();
+  await runner.poll();
+  await runner.poll();
+  assert.equal(woken(f).length, 1);
+  assert.ok(woken(f)[0].envelope.includes("hail read " + id));
+  assert.equal(local(f, id).delivery_status, "accepted_by_transport");
+});
+
+test("投遞途中接收程式消失，重啟後補送通知", async t => {
+  const f = await fixture(t);
+  const hang = { get: f.registry.get, deliver: () => new Promise(() => {}) };
+  const id = await f.send("local", "killed mid notify");
+  f.start(hang).poll();
+  while (local(f, id)?.delivery_status !== "dispatching") await new Promise(r => setTimeout(r, 20));
+  const runner = f.start();
+  await runner.poll();
+  await runner.poll();
+  assert.equal(woken(f).length, 1);
+});
+
+test("換綁後舊 Thread 仍能回覆已投給它的信；未綁定過的不行", async t => {
+  const f = await fixture(t);
+  const runner = f.start();
+  const id = await f.send("local", "before rebind");
+  await runner.poll();
+  bindSession({ store: f.store, thread: "thread-r3-b", pid: process.pid, cwd: f.tmp });
+  await f.tools("hail_read", { message_id: id });
+  await f.tools("hail_reply", { message_id: id, text: "from old thread" });
+  await runner.poll();
+  await runner.poll();
+  assert.deepEqual((await f.replies("local")).map(m => m.reply_to_id), [id]);
+});
+
+test("非外部來源的信不可讀", async t => {
+  const f = await fixture(t);
+  upsertSession(f.store.db, { session_id: "peer-thread", name: "peer", harness: "codex", cwd: f.tmp, pid: process.pid });
+  const res = await dispatchMessage(f.store, f.registry, { session_id: "peer-thread", name: "peer", harness: "codex", cwd: f.tmp },
+    { to: "thread-r3-a", text: "internal" });
+  await assert.rejects(f.tools("hail_read", { message_id: res.message_id }), /Unavailable/);
+});
+
+test("綁定要求受限啟動參數，啟動腳本逐項具備；輸入錯誤拒絕", async t => {
+  const f = await fixture(t);
+  const script = fs.readFileSync(new URL("../bin/hail-session-codex.sh", import.meta.url), "utf8")
+    .replace(/\\\r?\n/g, " ").replace(/-c '([^']*)'/g, "-c $1").replace(/\s+/g, " ");
+  for (const arg of REQUIRED_CODEX_ARGS) assert.ok(script.includes(" " + arg + " "), arg);
+  const base = { store: f.store, thread: "thread-r3-a", pid: process.pid, cwd: f.tmp };
+  bindSession({ ...base, commandLine: "codex " + REQUIRED_CODEX_ARGS.join(" ") });
+  assert.throws(() => bindSession({ ...base, commandLine: "codex resume thread-r3-a" }), /受限/);
+  assert.throws(() => bindSession({ ...base, commandLine: "codex " + REQUIRED_CODEX_ARGS.join(" ").replace("read-only", "danger-full-access") }), /read-only/);
+  assert.throws(() => bindSession({ ...base, thread: "x" }), /bind/);
+  assert.throws(() => bindSession({ ...base, pid: 0 }), /bind/);
+});
+
+test("本機 Gateway 的 channel 常數不變，既有檢查點可沿用", () => {
+  const session = createSessionChannel({ address: "a/b", sender: "c/d", inbox: "c", peer: "p", hub: "hail-hub-muse" });
+  assert.equal(session.label, "external:mcp:hail-hub-muse");
+  assert.equal(session.requireAccept, false);
+  const source = fs.readFileSync(new URL("../src/hub/muse-session.mjs", import.meta.url), "utf8");
+  assert.match(source, /address: "local\/codex", sender: "muse\/muse", inbox: "muse",\s+peer: "external:muse:local", hub: "hail-hub-muse"/);
+});
+
+test("runSession：同一目錄只跑一個，重啟沿用檢查點不重複通知", async t => {
+  const f = await fixture(t);
+  fs.writeFileSync(path.join(f.tmp, "hub.key"), "k".repeat(32));
+  const config = extra => fs.writeFileSync(path.join(f.tmp, "session-config.json"), JSON.stringify({
+    url: "http://127.0.0.1:" + f.hub.port, address: ADDRESS, tokenFile: path.join(f.tmp, "hub.key"),
+    senders: SENDERS, ...extra }));
+  config({ address: "yoda/codex" });
+  await assert.rejects(runSession({ home: f.tmp }), /another worker/);
+  config({});
+  const id = await f.send("muse", "via runSession");
+  const until = async check => { while (!check()) await new Promise(r => setTimeout(r, 50)); };
+  const run = () => {
+    const stop = new AbortController();
+    const done = runSession({ home: f.tmp, registry: f.registry, signal: stop.signal, log() {} });
+    return { stop: async () => { stop.abort(); await done; }, done };
+  };
+  const first = run();
+  await until(() => fs.existsSync(path.join(f.tmp, "state-muse.json")) && woken(f).length === 1);
+  await assert.rejects(runSession({ home: f.tmp }), { code: "WORKER_LOCKED" });
+  await first.stop();
+  const state = JSON.parse(fs.readFileSync(path.join(f.tmp, "state-muse.json"), "utf8"));
+  assert.ok(state.routes[id]);
+  const second = run();
+  await new Promise(r => setTimeout(r, 500));
+  await second.stop();
+  assert.equal(woken(f).length, 1);
 });
