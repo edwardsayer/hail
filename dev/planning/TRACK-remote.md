@@ -7,6 +7,7 @@ specs:
   - specs/proposals/cloud-relay-and-mcp-federation-proposal.md
   - specs/proposals/peer-inspection-and-activity-proposal.md
 history:
+  - "2026-12-24: remote.vps-native-session 完成歸檔（merge b11b8eb）"
   - "2026-12-23: remote.gateway-lifecycle 完成歸檔（merge 6dfd15d）"
   - "2026-12-23: 接續 Muse 1.2，規劃 Gateway、VPS 與診斷"
   - "2026-12-17: 依 track-plan 建立 remote 軌，承接跨網聯邦傳輸、雲端中繼郵局與 MCP Hub 路線"
@@ -32,8 +33,7 @@ history:
 <!-- 只列全部未歸檔及最近一次 finalize 歸檔批次；下一批歸檔替換上一批列，原件保留 archive。TRACK 不另加輪次記錄章節。 -->
 | stage | 說明 |
 |---|---|
-| [remote.gateway-lifecycle](../archive/stages/STAGE-remote.gateway-lifecycle.md) | （2026-12-23 已完成並歸檔）Gateway 故障恢復與收件一致性 |
-| [remote.vps-native-session](STAGE-remote.vps-native-session.md) | Yoda 持續性 Agent Session |
+| [remote.vps-native-session](../archive/stages/STAGE-remote.vps-native-session.md) | （2026-12-24 已完成並歸檔）Yoda 持續性 Agent Session |
 | [remote.delivery-observability](STAGE-remote.delivery-observability.md) | 跨主機投遞與延遲診斷 |
 
 ## 限制
