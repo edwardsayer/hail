@@ -100,3 +100,65 @@ hail://agent/hail-main/inbox        # 現行點對點訊息的相容特例
 - **外掛 SDK 誘惑**：handler 只做四種形態與 manifest，不做通用 plugin SDK；新形態需 proposal。
 - **喚醒成本**：agent seat 訂閱是模型 turn 成本，manifest 必須宣告喚醒條件（pattern + 過濾），routine 能做的不要喚醒模型。
 - **與 trackman 邊界**：hail 只載事件與指標，協作語意（stage 狀態、review gate、claim lease）留在 trackman，不複製進匯流排。
+
+## 定義、控管與變數引用
+
+Extension 平台能否長期運作，取決於三層機制：registry 管「什麼存在」、manifest 管「誰能做什麼」、引用分級管「值如何流動」。每一層的變更都是事件、都在帳本裡，控管本身可稽核——這是與一般 plugin 系統最大的差別。
+
+### 定義：namespace registry
+
+每個 namespace 在註冊表裡是一筆宣告，不是隨意字串：
+
+```yaml
+ns: hail://local/track
+owner: hail-main
+vocab: [stage.proposal.created, stage.claimed, review.requested, review.verdict, wait.changed]
+schema: dev/schemas/track-event.json   # payload_ref 形狀
+delivery: ordered
+retention: 90d
+```
+
+- 註冊走事件：`hail://local/registry/namespace.declared`，註冊表是帳本投影，可稽核誰何時開了什麼 namespace。
+- 詞彙單一定義、版本化：vocab 變更發 `registry/vocab.amended`，舊事件型別標 deprecated 保留一版，不靜默刪除。
+- 未宣告型別：publish 時不拒絕，強制路由到 `hail://local/registry/undeclared` 曝光並通知 owner；連續出現達門檻才建議收編，收編需人工——宣告錯字等於把 gate 變橡皮圖章。
+- Schema 只管 payload_ref 形狀，不管正文；正文真相在 git，匯流排只驗指標完整性。
+
+### 控管：handler manifest 與權限
+
+```yaml
+handler: track-review-router
+kind: router            # router | routine | agent-seat | gate
+subscribes: ["hail://local/track/review.requested"]
+publishes: ["hail://agent/hail-main/inbox"]
+scope: local            # 跨 scope 需 gate 放行
+wake: never             # never | on-match | always
+idempotency: ask_id
+failure: dead-letter
+owner: hail-main
+```
+
+- **最小權限**：handler 只能 publish manifest 宣告的 namespace，越界 publish 被 gate 拒絕並記錄——facade allowlist 的 handler 版。
+- **註冊分級**：routine/router 可自助註冊，先 shadow 模式（只記錄不投遞）觀察一輪再 enforce；agent-seat 需 owner 核准（喚醒是成本）；gate 需 fleet owner 核准（攔截權是最高權限）。
+- **生命週期**：handler 有 heartbeat 與 last_activity，dark-reader 偵測（訂閱了但沒在消費）自動浮出；停用是事件不是刪除，歷史可查。
+- **衝突規則**：同 pattern 多 handler 並行是常態（廣播）；gate 鏈有順序，manifest 宣告 priority，順序寫進註冊表不靠啟動次序。
+
+### 變數引用：三種引用、三種信任
+
+核心原則：**引用分級，值不進信封**。
+
+1. **指標引用** `{{ref:repo/branch/sha}}`：payload_ref 欄位，handler 展開時去來源系統（git）取真相。信封只帶指標。
+2. **事件引用** `{{event:<id>.payload_ref.stage}}`：引用先前事件欄位做鏈式觸發（如 review.verdict 引用 proposal 的 stage）。展開時查帳本；引用不存在或已過 retention 則 fail-closed 並發 dead-letter，不用空值蒙混。
+3. **環境引用** `{{env:HOME}}` / `{{secret:<name>}}`：secret 永不進信封與帳本，只在 handler 執行當下由本機 vault 注入；manifest 必須宣告需要的 secret 名稱，gate 檢查宣告與實際取用一致。
+
+模板展開規則：只允許在 manifest 宣告的欄位展開、展開結果有長度上限、展開失敗是事件（`handler/expansion.failed`）不是靜默空字串。事件正文裡的 `{{...}}` 不展開——只有宣告欄位展開，外部資料不能變成指令，這是防 prompt injection 的關鍵。
+
+### CLI 介面
+
+```bash
+hail ns declare --file track.yaml
+hail ns ls
+hail ns vocab hail://local/track
+hail handler register --file review-router.yaml --shadow
+hail handler promote review-router --enforce
+hail handler ls --dark   # 列出訂閱了沒在消費的 handler
+```
