@@ -6,14 +6,22 @@ import { openHubStore, getHubMessage, fetchHubMessage, ackHubMessage, listHubMem
 
 import { receipt, sendCloudMessage } from "./cloud-gateway.mjs";
 
-const peers = new Map([["hail-main", "local/codex"], ["hail-yoda", "yoda/codex"]]);
+const basePeers = [["hail-main", "local/codex"], ["hail-yoda", "yoda/codex"]];
 const versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const address = { type: "string", enum: [...peers.keys(), ...peers.values()] };
 const id = { type: "string", minLength: 1, maxLength: 128 };
 function tool(name, description, properties = {}, required = Object.keys(properties)) {
   return { name, description, inputSchema: { type: "object", properties, required, additionalProperties: false } };
 }
-const tools = [
+// sessionPeer（"別名=位址"）加開一個收件人，例如持續性 Session；未設定時只有兩個固定收件人。
+function buildPeers(sessionPeer) {
+  if (!sessionPeer) return new Map(basePeers);
+  const match = /^([a-z0-9-]{1,32})=([a-z0-9-]{1,32}\/[a-z0-9-]{1,32})$/.exec(sessionPeer);
+  if (!match || basePeers.some(p => p[0] === match[1] || p[1] === match[2])) throw Error("Invalid Muse session peer");
+  return new Map([...basePeers, [match[1], match[2]]]);
+}
+function buildTools(peers) {
+  const address = { type: "string", enum: [...peers.keys(), ...peers.values()] };
+  return [
   tool("hail_who", "查詢自己的身分及可用別名。"),
   tool("hail_presence", "查詢收件服務心跳與處理狀態。", { to: address }, []),
   tool("hail_send", "傳送文字。回覆時附原訊息 reply_to_id。", {
@@ -25,16 +33,17 @@ const tools = [
   }, []),
   tool("hail_fetch", "以完整 ID 取得收到的訊息，或查詢自己寄出訊息的回條。", { message_id: id }),
   tool("hail_ack", "確認已處理收到的訊息，可重複呼叫。", { message_id: id })
-];
+  ];
+}
 function check(ok) {
   if (!ok) throw new RpcError(-32602, "Invalid arguments or unavailable message");
 }
-function resolvePeer(name) {
+function resolvePeer(peers, name) {
   const to = peers.get(name) || name;
   check([...peers.values()].includes(to));
   return to;
 }
-function invoke(db, name, args) {
+function invoke(db, name, args, peers, tools) {
   const schema = tools.find(t => t.name === name)?.inputSchema;
   check(schema && args && typeof args === "object" && !Array.isArray(args));
   check(schema.required.every(k => Object.hasOwn(args, k)));
@@ -44,7 +53,7 @@ function invoke(db, name, args) {
     check(typeof v === "string" && v.trim() &&
       v.length <= (schema.properties[k].maxLength || 128));
   }
-  const to = args.to && resolvePeer(args.to);
+  const to = args.to && resolvePeer(peers, args.to);
   const now = Date.now();
   const inbound = ref => {
     const m = getHubMessage(db, ref);
@@ -79,7 +88,7 @@ function invoke(db, name, args) {
     case "hail_inbox": {
       check(!args.cursor || /^c[0-9]{1,15}$/.test(args.cursor));
       const rows = db.prepare(`SELECT seq,message_id FROM hub_messages
-        WHERE seq > ? AND to_name='muse' AND room='global' AND from_name IN (?,?)
+        WHERE seq > ? AND to_name='muse' AND room='global' AND from_name IN (${[...peers].map(() => "?").join(",")})
         AND (? = 0 OR room_ack_at IS NULL) AND (expires_at IS NULL OR expires_at > ?) ORDER BY seq LIMIT 11`)
         .all(Number(args.cursor?.slice(1) || 0), ...peers.values(), Number(args.unacked_only ?? false), now);
       const page = rows.slice(0, 10);
@@ -98,8 +107,9 @@ function invoke(db, name, args) {
   }
 }
 
-export function createMuseServer({ db, token, log = console.info, timeoutMs = 8000 }) {
+export function createMuseServer({ db, token, log = console.info, timeoutMs = 8000, sessionPeer = "" }) {
   if (!token || token.length < 32) throw Error("Missing Muse credential");
+  const peers = buildPeers(sessionPeer), tools = buildTools(peers);
   const expected = Buffer.from("Bearer " + token);
   let start = 0, count = 0;
   const handle = createJsonRpcHandler({ dispatch(method, p) {
@@ -111,7 +121,7 @@ export function createMuseServer({ db, token, log = console.info, timeoutMs = 80
     if (method === "tools/list") return { tools };
     if (method !== "tools/call") throw new RpcError(-32601, "Method not found");
     try {
-      const result = invoke(db, p.name, p.arguments ?? {});
+      const result = invoke(db, p.name, p.arguments ?? {}, peers, tools);
       return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
     } catch (e) {
       if (e instanceof RpcError) throw e;
@@ -161,5 +171,5 @@ export function createMuseServer({ db, token, log = console.info, timeoutMs = 80
 if (import.meta.main) {
   const token = fs.readFileSync("muse.key", "utf8").trim();
   const { db } = openHubStore("state/hub.db");
-  createMuseServer({ db, token }).listen(18943, "127.0.0.1");
+  createMuseServer({ db, token, sessionPeer: process.env.HAIL_MUSE_SESSION_PEER }).listen(18943, "127.0.0.1");
 }
