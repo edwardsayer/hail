@@ -7,6 +7,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { createHubEventsClient } from "./events-client.mjs";
 import { createSessionChannel, createSessionWorker } from "./muse-session.mjs";
 import { acquireWorkerLock } from "./muse-worker.mjs";
+import { boundThreads } from "./session-mcp.mjs";
 import { openStore, upsertSession } from "../store.mjs";
 
 // 兩個來源共用同一條資訊流標籤：它們進入同一個 Thread，內容本來就互相可見。
@@ -16,8 +17,11 @@ const RESERVED = ["local/codex", "yoda/codex"];
 // 綁定時必須在 Codex 程序參數裡看到的限制，與 bin/hail-session-codex.sh 一致。
 export const REQUIRED_CODEX_ARGS = [
   "--sandbox read-only", "--ask-for-approval never", "--disable shell_tool", "--disable unified_exec",
-  "--disable multi_agent", "--disable hooks", "agents.enabled=false"
+  "--disable multi_agent", "--disable hooks", "--disable apps", "--disable browser_use",
+  "--disable computer_use", "--disable image_generation", "--disable view_image",
+  "agents.enabled=false", 'web_search="disabled"'
 ];
+const LOOSENING = ["--enable", "--dangerously-", "--full-auto", "danger-full-access", "workspace-write", "agents.enabled=true"];
 
 export function createSessionRunner({ hub, address, senders, store, binding, load, save, registry, now }) {
   let workers;
@@ -56,11 +60,13 @@ export function bindSession({ store, thread, pid, cwd, commandLine }) {
   if (commandLine !== undefined) {
     const missing = REQUIRED_CODEX_ARGS.filter(arg => !` ${commandLine} `.includes(` ${arg} `));
     if (missing.length) throw Error("Codex 程序未以受限方式啟動，缺少：" + missing.join(", "));
+    const loose = LOOSENING.filter(arg => commandLine.includes(arg));
+    if (loose.length) throw Error("Codex 程序未以受限方式啟動，含放寬參數：" + loose.join(", "));
   }
   upsertSession(store.db, { session_id: thread, name: "hail-session", harness: "codex", cwd,
     status: "idle", pid, pid_source: "flag:pid" });
   const target = file(store.homeDir, "session.json");
-  const threads = readJson(target, {}).threads ?? [];
+  const threads = boundThreads(readJson(target, {}));
   writeJson(target, { thread, threads: [...new Set([...threads, thread])] });
 }
 

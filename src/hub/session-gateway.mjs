@@ -77,6 +77,8 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
   // 先把切換前已入 Hub 的訊息依游標綁到原收件者，再接受新綁定。
   // 不以兩台主機的牆鐘決定歸屬，也不讓離線的舊收件者阻塞新投遞。
   state.waiting ??= {};
+  // 重啟通常代表操作者修好了環境，退避中的通知立即重試。
+  for (const entry of Object.values(state.waiting)) delete entry.retryAt;
   async function collect() {
     const page = await hub.list({ to: address, cursor: state.cursor, limit: 50 });
     for (const item of page.items) {
@@ -108,11 +110,22 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
         save(state);
       }
       if (live()) await collect();
-      for (const [id, { owner, expires }] of Object.entries(state.waiting)) {
+      for (const [id, { owner, expires, askId, retryAt }] of Object.entries(state.waiting)) {
         if (expires && expires <= now()) {
           delete state.waiting[id];
           save(state);
           continue;
+        }
+        if (requireAccept) {
+          // 已讀代表 Thread 拿到了，不論通知回報如何；先建立路由讓回覆送得出去。
+          const copy = getMessage(store.db, id);
+          if (copy?.read_at && copy.to_session === owner && copy.from_session === peer) {
+            state.routes[id] = { thread: owner, askId, expires, acked: false };
+            delete state.waiting[id];
+            save(state);
+            continue;
+          }
+          if (retryAt > now()) continue;
         }
         if (!live(owner)) continue;
         state.wakes = (state.wakes || []).filter(t => t > now() - 60000);
@@ -128,6 +141,7 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
         if (m?.message_id !== id || m.from_name !== sender || m.to_name !== address ||
             m.room !== "global" || m.hop_count >= m.max_hops) throw Error("Invalid gateway target");
         if (!live(owner)) continue;
+        if (requireAccept) state.waiting[id].askId = m.ask_id;
         state.wakes.push(now());
         save(state);
         const [result] = await deliver({ store, registry, thread: owner, message: m });
@@ -136,6 +150,13 @@ export function createSessionGateway({ channel, binding, store, hub, thread, sta
           throw Error("Session dispatch failed");
         // 沒有 Hook／收件匣兜底的收件端，queue 未接受就留在待投遞清單，受每分鐘上限重送。
         if (requireAccept && !stored.read_at && stored.delivery_status !== "accepted_by_transport") {
+          const entry = state.waiting[id];
+          entry.attempts = (entry.attempts || 0) + 1;
+          entry.retryAt = now() + Math.min(60000 * 2 ** (entry.attempts - 1), 3600000);
+          // 移到尾端，持續失敗的項目不占住之後的信。
+          delete state.waiting[id];
+          state.waiting[id] = entry;
+          save(state);
           console.warn("notify not accepted, will retry", id, stored.receipt_detail);
           continue;
         }

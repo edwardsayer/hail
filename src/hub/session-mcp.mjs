@@ -1,5 +1,5 @@
 // 持續性 Session 的受限收發工具（stdio MCP）。Codex 端關閉 shell 與讀檔工具後，
-// 外部文字只能觸發這兩個動作：讀寄給本 Thread 的外部信、對該信回覆一次。
+// 外部文字只能觸發這兩個動作：讀本目錄綁定過的 Thread 收到的外部信、對該信回覆一次。
 import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -9,6 +9,8 @@ import { dispatchMessage, readMessageById } from "../router.mjs";
 import { getMessage, getSession, openStore, resolveHomeDir } from "../store.mjs";
 
 const id = { type: "string", minLength: 36, maxLength: 36 };
+// 舊格式的 session.json 只有 thread。
+export const boundThreads = data => data.threads ?? (data.thread ? [data.thread] : []);
 const tool = (name, description, properties) => ({ name, description,
   inputSchema: { type: "object", properties, required: Object.keys(properties), additionalProperties: false } });
 export const SESSION_TOOLS = [
@@ -61,7 +63,7 @@ if (import.meta.main) {
   const store = openStore();
   const binding = path.join(resolveHomeDir(), "session.json");
   const handle = createSessionMcp(createSessionTools({ store,
-    threads: () => JSON.parse(fs.readFileSync(binding, "utf8")).threads }));
+    threads: () => boundThreads(JSON.parse(fs.readFileSync(binding, "utf8"))) }));
   for await (const line of createInterface({ input: process.stdin })) {
     if (!line.trim()) continue;
     let request;

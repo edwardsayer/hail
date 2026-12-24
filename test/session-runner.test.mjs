@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { createMuseServer } from "../src/hub/muse-mcp.mjs";
 import { startHubServer } from "../src/hub/server.mjs";
@@ -11,7 +13,7 @@ import { createHubEventsClient } from "../src/hub/events-client.mjs";
 import { createSessionRunner, bindSession, runSession, REQUIRED_CODEX_ARGS } from "../src/hub/session-runner.mjs";
 import { createSessionChannel } from "../src/hub/muse-session.mjs";
 import { createHarnessRegistry } from "../src/adapters/harness/registry.mjs";
-import { createSessionTools, createSessionMcp, SESSION_TOOLS } from "../src/hub/session-mcp.mjs";
+import { createSessionTools, createSessionMcp, boundThreads, SESSION_TOOLS } from "../src/hub/session-mcp.mjs";
 import { openStore, upsertSession, getMessage } from "../src/store.mjs";
 import { dispatchMessage } from "../src/router.mjs";
 
@@ -26,6 +28,7 @@ async function fixture(t) {
   const client = createHubEventsClient({ url: "http://127.0.0.1:" + hub.port, headers: { connection: "close" } });
   bindSession({ store, thread: "thread-r3-a", pid: process.pid, cwd: tmp });
   const wakes = [], disk = {};
+  let clock = Date.now();
   const registry = {
     get: () => ({ capabilities: ["queue-while-busy"] }),
     deliver: async (target, envelope) => {
@@ -34,7 +37,7 @@ async function fixture(t) {
     }
   };
   const start = (useRegistry = registry) => createSessionRunner({ hub: client, address: ADDRESS, senders: SENDERS,
-    store, registry: useRegistry,
+    store, registry: useRegistry, now: () => clock,
     binding: () => JSON.parse(fs.readFileSync(path.join(tmp, "session.json"), "utf8")).thread,
     load: key => JSON.parse(disk[key] || "{}"), save: (key, value) => { disk[key] = JSON.stringify(value); } });
   const threads = () => JSON.parse(fs.readFileSync(path.join(tmp, "session.json"), "utf8")).threads;
@@ -48,7 +51,8 @@ async function fixture(t) {
     return out;
   };
   const delivery = id => hub.db.prepare("SELECT delivery_status s FROM hub_messages WHERE message_id=?").get(id).s;
-  return { tmp, hub, store, registry, wakes, start, tools, send, replies, delivery };
+  return { tmp, hub, store, registry, wakes, start, tools, send, replies, delivery,
+    advance: ms => { clock += ms; }, state: key => JSON.parse(disk[key]) };
 }
 
 test("兩個來源各往返兩輪，進同一個 Thread 且 reply_to_id 對應；重啟不重複投遞", async t => {
@@ -155,6 +159,9 @@ test("codex queue 不可用時保留待投遞，恢復後通知一次", async t 
   const id = await f.send("muse", "queue broken");
   await broken.poll();
   await broken.poll();
+  assert.equal(warn.mock.calls.length, 1, "退避期間不重送");
+  f.advance(60001);
+  await broken.poll();
   assert.equal(local(f, id).delivery_status, "queued");
   assert.match(local(f, id).receipt_detail, /codex queue unavailable/);
   assert.ok(warn.mock.calls.length >= 2, "每次重送失敗都留紀錄");
@@ -228,7 +235,8 @@ test("runSession：同一目錄只跑一個，重啟沿用檢查點不重複通�
     url: "http://127.0.0.1:" + f.hub.port, address: ADDRESS, tokenFile: path.join(f.tmp, "hub.key"),
     senders: SENDERS, ...extra }));
   config({ address: "yoda/codex" });
-  await assert.rejects(runSession({ home: f.tmp }), /another worker/);
+  // 帶逾時訊號：守衛失效時測試要失敗而不是卡住。
+  await assert.rejects(runSession({ home: f.tmp, signal: AbortSignal.timeout(2000) }), /another worker/);
   config({});
   const id = await f.send("muse", "via runSession");
   const until = async check => { while (!check()) await new Promise(r => setTimeout(r, 50)); };
@@ -239,7 +247,8 @@ test("runSession：同一目錄只跑一個，重啟沿用檢查點不重複通�
   };
   const first = run();
   await until(() => fs.existsSync(path.join(f.tmp, "state-muse.json")) && woken(f).length === 1);
-  await assert.rejects(runSession({ home: f.tmp }), { code: "WORKER_LOCKED" });
+  await assert.rejects(runSession({ home: f.tmp, signal: AbortSignal.timeout(2000), registry: f.registry }),
+    { code: "WORKER_LOCKED" });
   await first.stop();
   const state = JSON.parse(fs.readFileSync(path.join(f.tmp, "state-muse.json"), "utf8"));
   assert.ok(state.routes[id]);
@@ -247,4 +256,76 @@ test("runSession：同一目錄只跑一個，重啟沿用檢查點不重複通�
   await new Promise(r => setTimeout(r, 500));
   await second.stop();
   assert.equal(woken(f).length, 1);
+});
+
+test("一封持續通知失敗的信不堵住後續的信，重送指數退避", async t => {
+  const f = await fixture(t);
+  t.mock.method(console, "warn", () => {});
+  let bad, tries = 0;
+  const flaky = { get: f.registry.get, deliver: async (target, envelope) => {
+    if (bad && envelope.includes(bad)) { tries++; return { status: "queued", detail: "refused" }; }
+    return f.registry.deliver(target, envelope);
+  } };
+  bad = await f.send("local", "always fails");
+  const runner = f.start(flaky);
+  await runner.poll();
+  const good = [await f.send("local", "second"), await f.send("local", "third")];
+  for (let i = 0; i < 60; i++) { f.advance(60001); await runner.poll(); }
+  for (const id of good) assert.equal(woken(f).filter(w => w.envelope.includes(id)).length, 1);
+  assert.ok(tries >= 2 && tries <= 8, "一小時內重送次數受退避限制：" + tries);
+});
+
+test("通知回報失敗但 Thread 已讀已回時，回覆不需等它存活", async t => {
+  const f = await fixture(t);
+  t.mock.method(console, "warn", () => {});
+  const id = await f.send("muse", "accepted but reported failed");
+  const runner = f.start({ get: f.registry.get, deliver: async (target, envelope) =>
+    target.session_id.startsWith("external:") ? f.registry.deliver(target, envelope) : { status: "queued", detail: "timeout" } });
+  await runner.poll();
+  await f.tools("hail_read", { message_id: id });
+  await f.tools("hail_reply", { message_id: id, text: "done" });
+  f.store.db.prepare("UPDATE sessions SET status='offline' WHERE session_id=?").run("thread-r3-a");
+  await runner.poll();
+  await runner.poll();
+  assert.deepEqual((await f.replies("muse")).map(m => m.reply_to_id), [id]);
+});
+
+test("本機副本已接受或已讀時不重新排入 codex queue", async t => {
+  const f = await fixture(t);
+  const channel = createSessionChannel({ address: ADDRESS, sender: "muse/muse", inbox: "muse",
+    peer: "external:muse:session", hub: "hail-hub-session", requireAccept: true });
+  const message = { message_id: "11111111-2222-3333-4444-555555555555", text: "x", expects_reply: true };
+  const call = () => channel.deliver({ store: f.store, registry: f.registry, thread: "thread-r3-a", message });
+  await call();
+  await call();
+  assert.equal(woken(f).length, 1);
+  await f.tools("hail_read", { message_id: message.message_id });
+  f.store.db.prepare("UPDATE messages SET delivery_status='queued' WHERE message_id=?").run(message.message_id);
+  await call();
+  assert.equal(woken(f).length, 1);
+});
+
+test("舊格式 session.json 仍可讀回，重新 bind 併入舊值", async t => {
+  const f = await fixture(t);
+  const file = path.join(f.tmp, "session.json");
+  fs.writeFileSync(file, JSON.stringify({ thread: "thread-old-1" }));
+  bindSession({ store: f.store, thread: "thread-r3-a", pid: process.pid, cwd: f.tmp });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).threads, ["thread-old-1", "thread-r3-a"]);
+  assert.deepEqual(boundThreads({ thread: "a" }), ["a"]);
+});
+
+test("綁定拒絕後加的放寬參數", async t => {
+  const f = await fixture(t);
+  const base = { store: f.store, thread: "thread-r3-a", pid: process.pid, cwd: f.tmp };
+  for (const extra of ["--enable shell_tool", "--dangerously-bypass-approvals-and-sandbox", "--sandbox danger-full-access"])
+    assert.throws(() => bindSession({ ...base, commandLine: `codex ${REQUIRED_CODEX_ARGS.join(" ")} ${extra}` }), /放寬/);
+});
+
+test("CLI bind 讀取程序參數並拒絕未受限的程序", { skip: process.platform !== "linux" }, async t => {
+  const f = await fixture(t);
+  const script = fileURLToPath(new URL("../src/hub/session-runner.mjs", import.meta.url));
+  const res = spawnSync(process.execPath, [script, "bind", "thread-r3-a", String(process.pid)],
+    { env: { ...process.env, HAIL_HOME: f.tmp }, encoding: "utf8" });
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /受限/);
 });
