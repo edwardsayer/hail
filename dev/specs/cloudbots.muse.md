@@ -138,13 +138,13 @@ Cloud Gateway 以已驗證的 sender、namespace、收件地址和授權後的�
 
 - 專用 `HAIL_HOME` 內放 `session-config.json`：`url`、`address`（不得是 `local/codex`、`yoda/codex`）、`tokenFile`、`senders`（每個來源一組 `sender` 與回覆 `inbox`）。喚醒上限每個來源各每分鐘 3 次。
 - 各來源共用同一個 Thread，屬同一信任等級：一方的內容另一方看得到，也能誘使模型用指定文字回覆另一方的信（每封只能回一次，會占掉正常回覆）。需要互相隔離時，各來源要用各自的 `HAIL_HOME` 與 Thread。
-- `session-runner.mjs bind <threadId> <codexPid>` 指定收件 Thread（Linux；程序參數缺少任一限制項目或含放寬旗標即拒絕），`session-runner.mjs run` 收件。接收程式的 `CODEX_BIN`、`CODEX_HOME` 要與 Codex 程序一致。
+- `session-runner.mjs bind <threadId> <codexPid>` 指定收件 Thread（Linux；程序參數缺少任一限制項目或含常見放寬旗標即拒絕。`--yolo`、`--search`、`-c features.shell_tool=true` 之類的追加參數仍會通過，不可在啟動腳本後追加旗標），`session-runner.mjs run` 收件。接收程式的 `CODEX_BIN`、`CODEX_HOME` 要與 Codex 程序一致。
 - 以 PID 判斷存活，Codex 結束後不投遞；同一 Thread 以 `bin/hail-session-codex.sh resume <threadId>` 恢復後重新 `bind`，期間的信補投一次。不要直接用 `codex resume`。PID 被其他程序重用時會誤判存活。
 - codex queue 未接受或投遞途中接收程式重啟時，信保留待投遞並重送通知，stderr 記 `notify not accepted`。重送間隔 1 分鐘起倍增、上限 1 小時，重啟接收程式立即重試；失敗項目排到最後。queue 回報失敗但實際收下時，Thread 可能收到多次通知，讀過即停止，同一封的第二次回覆會被拒絕。queue 已接受但 Codex 在執行前結束時是否保留，未驗。
 - 換綁不同 Thread 後，本目錄綁定過的 Thread 收到的信都仍可讀、回（工具分不出呼叫者）；需要乾淨脈絡時換一個 `HAIL_HOME`。尚未投遞的信仍屬舊 Thread，舊 Thread 無法恢復時會到期清除。
 - 已知風險：Hub 與 Muse 金鑰檔和 Codex 程序在同一使用者下，外流目前只靠沒有 shell 與讀檔工具阻擋。使用者全域 `AGENTS.md` 與 Codex 設定會進入這個 Thread 的脈絡，內容可能被回覆帶出。
 - 同一 `HAIL_HOME` 只允許一個接收程式（`session-runner.lock`）。
-- Codex 一律用 `bin/hail-session-codex.sh` 啟動：唯讀沙箱、不核准任何要求，關閉 shell、子代理、Hook、網路搜尋與瀏覽工具，掛 `session-mcp.mjs` 的 `hail_read`、`hail_reply`（`default_tools_approval_mode="approve"`）。0.153.4 實測剩下的其他工具為 `apply_patch`（唯讀沙箱拒寫）、MCP 資源查詢（未提供資源）、等待與提問；Codex 升版或使用者設定新增 MCP／plugin 後要重新核對工具清單。沙箱為唯讀而非禁讀，本模式不把讀取限制當作保證。工具只能讀、回本目錄綁定過的 Thread 收到的外部信，每封回一次。指標信封裡的 `hail read`、`hail reply` 由這兩個工具代替。
+- Codex 一律用 `bin/hail-session-codex.sh` 啟動：唯讀沙箱、不核准任何要求，關閉 shell、子代理、Hook、網路搜尋與瀏覽工具，掛 `session-mcp.mjs` 的 `hail_read`、`hail_reply`（`default_tools_approval_mode="approve"`）。0.153.4 實測模型透過 `exec`（JavaScript 執行環境）呼叫工具，另有 `wait` 與提問工具；`exec` 內沒有 `fetch`、`require`、`process` 等物件，不能 import，可呼叫的其他工具只有 `apply_patch`（唯讀沙箱拒寫）與 MCP 資源查詢（未提供資源）；Codex 升版或使用者設定新增 MCP／plugin 後要重新核對工具清單。沙箱為唯讀而非禁讀，本模式不把讀取限制當作保證。工具只能讀、回本目錄綁定過的 Thread 收到的外部信，每封回一次。指標信封裡的 `hail read`、`hail reply` 由這兩個工具代替。
 - Muse 要寄到本模式時，Muse MCP 以環境變數 `HAIL_MUSE_SESSION_PEER=<別名>=<地址>` 加開收件人，需重啟該服務。未設定時只有原本兩個收件人。
 
 ### 2026-12-23 Muse 1.2.0 實機驗收

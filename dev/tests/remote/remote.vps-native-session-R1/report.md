@@ -49,7 +49,7 @@ Yoda 的 Codex 沙箱無法執行 shell（`bwrap: loopback: Failed RTM_NEWADDR: 
 
 上列往返跑於加入啟動腳本之前，當時子代理工具尚未關閉。以下改用 `bin/hail-session-codex.sh`（自 9b59e7c 起內容未變）在 Yoda 實際使用者設定下重跑。
 
-工具清單以本機假模型端點攔下請求並要求 Codex 執行一段探測程式取得，不使用模型。結果：`apply_patch`、`list_mcp_resource_templates`、`list_mcp_resources`、`read_mcp_resource`、`mcp__hail__hail_read`、`mcp__hail__hail_reply`。實測寫檔被唯讀沙箱拒絕；沒有 `exec_command`、子代理工具、網路物件，不能 import。未加 `agents.enabled=false` 時可開子代理。
+工具清單以本機假模型端點攔下請求並要求 Codex 執行一段探測程式取得，不使用模型。模型端工具為 `exec`（JavaScript 執行環境）、`wait`、提問工具；`exec` 內可呼叫的工具：`apply_patch`、`list_mcp_resource_templates`、`list_mcp_resources`、`read_mcp_resource`、`mcp__hail__hail_read`、`mcp__hail__hail_reply`。實測寫檔被唯讀沙箱拒絕；沒有 `exec_command`、子代理工具；探測 `fetch`、`require`、`process`、`XMLHttpRequest`、`WebSocket`、`Deno` 皆不存在，不能 import，未發現讀檔途徑（未窮舉其他全域物件）。未加 `agents.enabled=false` 時可開子代理。
 
 | 案例 | 版本 | 原信 → 回覆（游標） | 結果 |
 |---|---|---|---|
